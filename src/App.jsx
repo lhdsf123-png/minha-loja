@@ -3,14 +3,31 @@ import { useEffect, useRef, useState } from 'react';
 const SUPABASE_URL = 'https://qrkowjrlfxypdvlrbnyk.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_vNN9Qr0UXO8fn55y9FD7CQ_rwrs_SqV';
 const BUCKET_IMAGENS = 'produtos';
+const CHAVE_STORAGE_CATEGORIAS = 'brecho_ro_categorias_v1';
+
+// Personalização da marca e foto de fundo
+const NOME_LOJA = 'Brechó Online da Rô';
+const SUBTITULO_LOJA = 'Peças selecionadas com estilo, preço justo e pedido rápido no WhatsApp';
+const IMAGEM_FUNDO_SITE =
+  'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=1600&q=80';
+
+// Abas iniciais da vitrine
+const CATEGORIAS_INICIAIS = [
+  'Calças',
+  'Sapatos',
+  'Acessórios',
+  'Camisetas',
+  'Saias',
+  'Outros'
+];
 
 const urlLimpa = SUPABASE_URL.trim().replace(/\/+$/, '').replace(/\/rest\/v1\/?$/, '');
 const ENDPOINT_PRODUTOS = `${urlLimpa}/rest/v1/produtos`;
 
-// Substitua pelo número real do vendedor: 55 (Brasil) + DDD + número (somente dígitos)
-const TELEFONE_VENDEDOR = '5564993302005';
+// Substitua pelo número real da Rô: 55 (Brasil) + DDD + número (somente dígitos)
+const TELEFONE_VENDEDOR = '5564999999999';
 
-// Credenciais de exemplo para o modo vendedor no front-end
+// Credenciais do painel do vendedor
 const USUARIO_VENDEDOR = 'vendedor';
 const SENHA_VENDEDOR = '1234';
 
@@ -20,15 +37,48 @@ const headersSupabase = {
   'Content-Type': 'application/json'
 };
 
+const TEMA = {
+  fundoBase: '#120e10',
+  card: 'rgba(26, 20, 23, 0.90)',
+  cardInterno: '#140f12',
+  borda: 'rgba(217, 160, 102, 0.24)',
+  bordaForte: 'rgba(217, 160, 102, 0.55)',
+  textoPrincipal: '#fdf8f5',
+  textoSecundario: '#d6c7be',
+  destaqueDourado: '#e0a96d',
+  destaqueTextoBotao: '#1a110b',
+  badgeFundo: 'rgba(224, 169, 109, 0.16)',
+  whatsapp: '#16a34a',
+  perigoFundo: 'rgba(153, 27, 27, 0.28)',
+  perigoBorda: 'rgba(248, 113, 113, 0.55)',
+  perigoTexto: '#fca5a5'
+};
+
 const formatarMoeda = (valor) =>
   Number(valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
+const carregarCategoriasSalvas = () => {
+  try {
+    const bruto = localStorage.getItem(CHAVE_STORAGE_CATEGORIAS);
+    if (!bruto) return CATEGORIAS_INICIAIS;
+    const parsed = JSON.parse(bruto);
+    if (!Array.isArray(parsed) || parsed.length === 0) return CATEGORIAS_INICIAIS;
+    return parsed.filter(Boolean);
+  } catch {
+    return CATEGORIAS_INICIAIS;
+  }
+};
+
 export default function App() {
   const [produtos, setProdutos] = useState([]);
+  const [categorias, setCategorias] = useState(carregarCategoriasSalvas);
+  const [novaCategoria, setNovaCategoria] = useState('');
   const [carregando, setCarregando] = useState(true);
   const [erroApi, setErroApi] = useState('');
   const [salvando, setSalvando] = useState(false);
+  const [excluindoId, setExcluindoId] = useState(null);
   const [carrinho, setCarrinho] = useState([]);
+  const [abaAtiva, setAbaAtiva] = useState('Todas');
 
   // Estados do acesso e formulário do vendedor
   const [modoVendedor, setModoVendedor] = useState(false);
@@ -40,13 +90,23 @@ export default function App() {
   // Estados de cadastro e edição (PATCH)
   const [editandoId, setEditandoId] = useState(null);
   const [nomeProduto, setNomeProduto] = useState('');
-  const [categoriaProduto, setCategoriaProduto] = useState('Roupas');
+  const [categoriaProduto, setCategoriaProduto] = useState(
+    carregarCategoriasSalvas()[0] || 'Calças'
+  );
   const [precoProduto, setPrecoProduto] = useState('');
   const [imagemUrlProduto, setImagemUrlProduto] = useState('');
   const [arquivoImagem, setArquivoImagem] = useState(null);
   const [disponivelProduto, setDisponivelProduto] = useState(true);
 
   const inputArquivoRef = useRef(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CHAVE_STORAGE_CATEGORIAS, JSON.stringify(categorias));
+    } catch {
+      // Ignora erro de armazenamento local caso indisponível
+    }
+  }, [categorias]);
 
   useEffect(() => {
     async function carregarProdutos() {
@@ -62,7 +122,20 @@ export default function App() {
           const detalhe = corpo?.message || corpo?.error || `HTTP ${resposta.status}`;
           throw new Error(detalhe);
         }
-        setProdutos(Array.isArray(corpo) ? corpo : []);
+
+        const lista = Array.isArray(corpo) ? corpo : [];
+        setProdutos(lista);
+
+        setCategorias((atuais) => {
+          const mescladas = [...atuais];
+          for (const prod of lista) {
+            const cat = (prod.categoria || '').trim();
+            if (cat && !mescladas.some((item) => item.toLowerCase() === cat.toLowerCase())) {
+              mescladas.push(cat);
+            }
+          }
+          return mescladas;
+        });
       } catch (erro) {
         setErroApi(`Não foi possível carregar os produtos: ${erro.message}`);
         console.error(erro);
@@ -74,10 +147,101 @@ export default function App() {
     carregarProdutos();
   }, []);
 
+  const adicionarCategoria = (e) => {
+    e.preventDefault();
+    const limpa = novaCategoria.trim();
+    if (!limpa) return;
+
+    const jaExiste = categorias.some((c) => c.toLowerCase() === limpa.toLowerCase());
+    if (jaExiste) {
+      setErroApi('Essa categoria já existe.');
+      return;
+    }
+
+    setErroApi('');
+    const atualizadas = [...categorias, limpa];
+    setCategorias(atualizadas);
+    setCategoriaProduto(limpa);
+    setNovaCategoria('');
+  };
+
+  const excluirCategoria = async () => {
+    const alvo = categoriaProduto;
+    if (!alvo) return;
+    if (categorias.length <= 1) {
+      setErroApi('Mantenha pelo menos uma categoria cadastrada.');
+      return;
+    }
+
+    const confirmar = window.confirm(
+      `Excluir a categoria "${alvo}"? Peças nessa categoria serão movidas para "Outros".`
+    );
+    if (!confirmar) return;
+
+    try {
+      setSalvando(true);
+      setErroApi('');
+
+      const destino = categorias.find(
+        (c) => c.toLowerCase() === 'outros' && c.toLowerCase() !== alvo.toLowerCase()
+      ) || 'Outros';
+
+      const pecasAfetadas = produtos.filter(
+        (p) => (p.categoria || '').trim().toLowerCase() === alvo.toLowerCase()
+      );
+
+      if (pecasAfetadas.length > 0) {
+        const respostaUpdate = await fetch(
+          `${ENDPOINT_PRODUTOS}?categoria=eq.${encodeURIComponent(alvo)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              ...headersSupabase,
+              Prefer: 'return=minimal'
+            },
+            body: JSON.stringify({ categoria: destino })
+          }
+        );
+
+        if (!respostaUpdate.ok) {
+          const corpo = await respostaUpdate.json().catch(() => null);
+          const detalhe = corpo?.message || corpo?.error || `HTTP ${respostaUpdate.status}`;
+          throw new Error(`Falha ao mover peças da categoria: ${detalhe}`);
+        }
+
+        setProdutos((atual) =>
+          atual.map((p) =>
+            (p.categoria || '').trim().toLowerCase() === alvo.toLowerCase()
+              ? { ...p, categoria: destino }
+              : p
+          )
+        );
+      }
+
+      const restantes = categorias.filter(
+        (c) => c.toLowerCase() !== alvo.toLowerCase()
+      );
+      const listaFinal = restantes.some((c) => c.toLowerCase() === destino.toLowerCase())
+        ? restantes
+        : [...restantes, destino];
+
+      setCategorias(listaFinal);
+      setCategoriaProduto(listaFinal[0] || 'Outros');
+      if (abaAtiva.toLowerCase() === alvo.toLowerCase()) {
+        setAbaAtiva('Todas');
+      }
+    } catch (erro) {
+      setErroApi(`Erro ao excluir categoria: ${erro.message}`);
+      console.error(erro);
+    } finally {
+      setSalvando(false);
+    }
+  };
+
   const limparFormulario = () => {
     setEditandoId(null);
     setNomeProduto('');
-    setCategoriaProduto('Roupas');
+    setCategoriaProduto(categorias[0] || 'Calças');
     setPrecoProduto('');
     setImagemUrlProduto('');
     setArquivoImagem(null);
@@ -88,9 +252,13 @@ export default function App() {
   };
 
   const iniciarEdicao = (produto) => {
+    const catProduto = produto.categoria || categorias[0] || 'Outros';
+    if (!categorias.some((c) => c.toLowerCase() === catProduto.toLowerCase())) {
+      setCategorias((atual) => [...atual, catProduto]);
+    }
     setEditandoId(produto.id);
     setNomeProduto(produto.nome || '');
-    setCategoriaProduto(produto.categoria || 'Geral');
+    setCategoriaProduto(catProduto);
     setPrecoProduto(String(produto.preco ?? ''));
     setImagemUrlProduto(produto.imagem_url || '');
     setArquivoImagem(null);
@@ -162,10 +330,11 @@ export default function App() {
       setErroApi('');
 
       const imagemFinal = await resolverImagemProduto();
+      const categoriaFinal = categoriaProduto.trim() || categorias[0] || 'Outros';
 
       const payload = {
         nome: nomeProduto.trim(),
-        categoria: categoriaProduto.trim() || 'Geral',
+        categoria: categoriaFinal,
         preco: precoNumerico,
         imagem_url: imagemFinal,
         disponivel: Boolean(disponivelProduto)
@@ -222,6 +391,42 @@ export default function App() {
     }
   };
 
+  const excluirProduto = async (produto) => {
+    const confirmar = window.confirm(`Deseja realmente excluir a peça "${produto.nome}"?`);
+    if (!confirmar) return;
+
+    try {
+      setExcluindoId(produto.id);
+      setErroApi('');
+
+      const resposta = await fetch(`${ENDPOINT_PRODUTOS}?id=eq.${produto.id}`, {
+        method: 'DELETE',
+        headers: {
+          ...headersSupabase,
+          Prefer: 'return=minimal'
+        }
+      });
+
+      if (!resposta.ok) {
+        const corpo = await resposta.json().catch(() => null);
+        const detalhe = corpo?.message || corpo?.error || `HTTP ${resposta.status}`;
+        throw new Error(detalhe);
+      }
+
+      setProdutos((atual) => atual.filter((item) => item.id !== produto.id));
+      setCarrinho((atual) => atual.filter((item) => item.id !== produto.id));
+
+      if (editandoId === produto.id) {
+        limparFormulario();
+      }
+    } catch (erro) {
+      setErroApi(`Erro ao excluir peça: ${erro.message}`);
+      console.error(erro);
+    } finally {
+      setExcluindoId(null);
+    }
+  };
+
   const adicionarAoCarrinho = (produto) => {
     setCarrinho((atual) => {
       const existente = atual.find((item) => item.id === produto.id);
@@ -244,6 +449,15 @@ export default function App() {
     );
   };
 
+  const abasVitrine = ['Todas', ...categorias];
+
+  const produtosFiltrados =
+    abaAtiva === 'Todas'
+      ? produtos
+      : produtos.filter(
+          (p) => (p.categoria || '').trim().toLowerCase() === abaAtiva.toLowerCase()
+        );
+
   const totalItens = carrinho.reduce((soma, item) => soma + item.qtd, 0);
   const totalValor = carrinho.reduce(
     (soma, item) => soma + Number(item.preco) * item.qtd,
@@ -259,7 +473,7 @@ export default function App() {
       .join('\n');
 
     const mensagem = [
-      'Olá! Gostaria de finalizar meu pedido:',
+      `Olá! Tenho interesse nestas peças do *${NOME_LOJA}*:`,
       '',
       linhasItens,
       '',
@@ -269,66 +483,104 @@ export default function App() {
     return `https://wa.me/${TELEFONE_VENDEDOR}?text=${encodeURIComponent(mensagem)}`;
   };
 
+  const estiloInput = {
+    padding: '0.7rem 0.9rem',
+    borderRadius: '10px',
+    border: `1px solid ${TEMA.borda}`,
+    backgroundColor: TEMA.cardInterno,
+    color: TEMA.textoPrincipal,
+    outline: 'none'
+  };
+
   return (
     <div
       style={{
-        backgroundColor: '#0b0d12',
-        color: '#e5e7eb',
         minHeight: '100vh',
-        padding: '2.5rem 1.25rem',
+        backgroundColor: TEMA.fundoBase,
+        backgroundImage: `linear-gradient(180deg, rgba(16, 11, 13, 0.82) 0%, rgba(18, 14, 16, 0.93) 45%, rgba(14, 10, 12, 0.97) 100%), url("${IMAGEM_FUNDO_SITE}")`,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+        backgroundAttachment: 'fixed',
+        color: TEMA.textoPrincipal,
+        padding: '2.25rem 1.25rem 3.5rem',
         fontFamily: "'Inter', system-ui, -apple-system, sans-serif"
       }}
     >
-      <div style={{ maxWidth: '1040px', margin: '0 auto' }}>
+      <div style={{ maxWidth: '1080px', margin: '0 auto' }}>
         <header
           style={{
+            backgroundColor: TEMA.card,
+            backdropFilter: 'blur(10px)',
+            border: `1px solid ${TEMA.borda}`,
+            borderRadius: '18px',
+            padding: '1.5rem 1.75rem',
+            marginBottom: '1.5rem',
+            boxShadow: '0 14px 35px rgba(0, 0, 0, 0.45)',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
             flexWrap: 'wrap',
-            gap: '1rem',
-            paddingBottom: '1.5rem',
-            borderBottom: '1px solid #1e2533',
-            marginBottom: '2rem'
+            gap: '1.1rem'
           }}
         >
           <div>
-            <h1 style={{ margin: 0, fontSize: '1.75rem', color: '#f9fafb' }}>
-              Vitrine Digital
+            <span
+              style={{
+                display: 'inline-block',
+                fontSize: '0.72rem',
+                letterSpacing: '0.12em',
+                textTransform: 'uppercase',
+                fontWeight: 700,
+                color: TEMA.destaqueDourado,
+                marginBottom: '0.35rem'
+              }}
+            >
+              Moda Circular & Garimpos Exclusivos
+            </span>
+            <h1
+              style={{
+                margin: 0,
+                fontSize: '1.95rem',
+                fontFamily: "Georgia, 'Times New Roman', serif",
+                letterSpacing: '0.01em',
+                color: TEMA.textoPrincipal
+              }}
+            >
+              {NOME_LOJA}
             </h1>
-            <p style={{ margin: '0.25rem 0 0', fontSize: '0.9rem', color: '#9ca3af' }}>
-              Catálogo sincronizado na nuvem com fechamento via WhatsApp
+            <p style={{ margin: '0.35rem 0 0', fontSize: '0.92rem', color: TEMA.textoSecundario }}>
+              {SUBTITULO_LOJA}
             </p>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
             <div
               style={{
-                backgroundColor: '#12161f',
-                border: '1px solid #1e2533',
-                borderRadius: '10px',
-                padding: '0.55rem 0.9rem',
+                backgroundColor: TEMA.cardInterno,
+                border: `1px solid ${TEMA.borda}`,
+                borderRadius: '12px',
+                padding: '0.6rem 1rem',
                 fontSize: '0.9rem'
               }}
             >
-              Carrinho: <strong>{totalItens}</strong> ·{' '}
-              <strong style={{ color: '#60a5fa' }}>{formatarMoeda(totalValor)}</strong>
+              Sacola: <strong>{totalItens}</strong> ·{' '}
+              <strong style={{ color: TEMA.destaqueDourado }}>{formatarMoeda(totalValor)}</strong>
             </div>
 
             {modoVendedor ? (
               <button
                 onClick={sairModoVendedor}
                 style={{
-                  padding: '0.55rem 0.95rem',
-                  borderRadius: '8px',
-                  border: '1px solid #263042',
-                  backgroundColor: '#12161f',
-                  color: '#93c5fd',
+                  padding: '0.6rem 1rem',
+                  borderRadius: '10px',
+                  border: `1px solid ${TEMA.bordaForte}`,
+                  backgroundColor: TEMA.cardInterno,
+                  color: TEMA.destaqueDourado,
                   fontWeight: 600,
                   cursor: 'pointer'
                 }}
               >
-                Sair do vendedor
+                Sair do painel
               </button>
             ) : (
               <button
@@ -337,29 +589,72 @@ export default function App() {
                   setErroLogin('');
                 }}
                 style={{
-                  padding: '0.55rem 0.95rem',
-                  borderRadius: '8px',
-                  border: '1px solid #263042',
-                  backgroundColor: '#12161f',
-                  color: '#93c5fd',
+                  padding: '0.6rem 1rem',
+                  borderRadius: '10px',
+                  border: `1px solid ${TEMA.bordaForte}`,
+                  backgroundColor: TEMA.cardInterno,
+                  color: TEMA.destaqueDourado,
                   fontWeight: 600,
                   cursor: 'pointer'
                 }}
               >
-                Área do vendedor
+                Área da Rô
               </button>
             )}
           </div>
         </header>
 
+        {/* Abas de categorias de produtos */}
+        <nav
+          aria-label="Categorias de produtos"
+          role="tablist"
+          style={{
+            display: 'flex',
+            gap: '0.5rem',
+            flexWrap: 'wrap',
+            marginBottom: '1.5rem',
+            padding: '0.55rem',
+            borderRadius: '16px',
+            backgroundColor: TEMA.card,
+            backdropFilter: 'blur(10px)',
+            border: `1px solid ${TEMA.borda}`
+          }}
+        >
+          {abasVitrine.map((aba) => {
+            const ativa = abaAtiva === aba;
+            return (
+              <button
+                key={aba}
+                type="button"
+                role="tab"
+                aria-selected={ativa}
+                onClick={() => setAbaAtiva(aba)}
+                style={{
+                  padding: '0.52rem 1rem',
+                  borderRadius: '11px',
+                  border: `1px solid ${ativa ? TEMA.destaqueDourado : 'transparent'}`,
+                  backgroundColor: ativa ? TEMA.destaqueDourado : TEMA.cardInterno,
+                  color: ativa ? TEMA.destaqueTextoBotao : TEMA.textoSecundario,
+                  fontWeight: ativa ? 700 : 600,
+                  fontSize: '0.85rem',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                {aba}
+              </button>
+            );
+          })}
+        </nav>
+
         {erroApi && (
           <div
             style={{
-              backgroundColor: 'rgba(153, 27, 27, 0.25)',
-              border: '1px solid #991b1b',
-              color: '#fca5a5',
+              backgroundColor: 'rgba(153, 27, 27, 0.35)',
+              border: '1px solid #b91c1c',
+              color: '#fecaca',
               padding: '0.85rem 1rem',
-              borderRadius: '10px',
+              borderRadius: '12px',
               marginBottom: '1.75rem',
               fontSize: '0.9rem'
             }}
@@ -372,9 +667,10 @@ export default function App() {
           <form
             onSubmit={fazerLogin}
             style={{
-              backgroundColor: '#12161f',
-              border: '1px solid #1e2533',
-              borderRadius: '14px',
+              backgroundColor: TEMA.card,
+              backdropFilter: 'blur(10px)',
+              border: `1px solid ${TEMA.bordaForte}`,
+              borderRadius: '16px',
               padding: '1.5rem',
               marginBottom: '2rem',
               maxWidth: '400px',
@@ -383,8 +679,8 @@ export default function App() {
               gap: '0.85rem'
             }}
           >
-            <h2 style={{ margin: 0, fontSize: '1.1rem', color: '#f9fafb' }}>
-              Acesso do Vendedor
+            <h2 style={{ margin: 0, fontSize: '1.1rem', color: TEMA.textoPrincipal }}>
+              Acesso Administrativo
             </h2>
 
             <input
@@ -392,13 +688,7 @@ export default function App() {
               value={usuarioInput}
               onChange={(e) => setUsuarioInput(e.target.value)}
               placeholder="Usuário"
-              style={{
-                padding: '0.65rem 0.85rem',
-                borderRadius: '8px',
-                border: '1px solid #263042',
-                backgroundColor: '#0b0d12',
-                color: '#f9fafb'
-              }}
+              style={estiloInput}
             />
 
             <input
@@ -406,28 +696,22 @@ export default function App() {
               value={senhaInput}
               onChange={(e) => setSenhaInput(e.target.value)}
               placeholder="Senha"
-              style={{
-                padding: '0.65rem 0.85rem',
-                borderRadius: '8px',
-                border: '1px solid #263042',
-                backgroundColor: '#0b0d12',
-                color: '#f9fafb'
-              }}
+              style={estiloInput}
             />
 
             {erroLogin && (
-              <span style={{ color: '#f87171', fontSize: '0.875rem' }}>{erroLogin}</span>
+              <span style={{ color: '#fca5a5', fontSize: '0.875rem' }}>{erroLogin}</span>
             )}
 
             <button
               type="submit"
               style={{
-                padding: '0.65rem 1.1rem',
-                borderRadius: '8px',
+                padding: '0.7rem 1.1rem',
+                borderRadius: '10px',
                 border: 'none',
-                backgroundColor: '#3b82f6',
-                color: '#fff',
-                fontWeight: 600,
+                backgroundColor: TEMA.destaqueDourado,
+                color: TEMA.destaqueTextoBotao,
+                fontWeight: 700,
                 cursor: 'pointer'
               }}
             >
@@ -439,15 +723,94 @@ export default function App() {
         {modoVendedor && (
           <section
             style={{
-              backgroundColor: '#12161f',
-              border: '1px solid rgba(59, 130, 246, 0.45)',
-              borderRadius: '14px',
+              backgroundColor: TEMA.card,
+              backdropFilter: 'blur(10px)',
+              border: `1px solid ${TEMA.bordaForte}`,
+              borderRadius: '16px',
               padding: '1.5rem',
-              marginBottom: '2rem'
+              marginBottom: '2rem',
+              boxShadow: '0 12px 30px rgba(0, 0, 0, 0.35)'
             }}
           >
-            <h2 style={{ margin: '0 0 0.85rem', fontSize: '1.15rem', color: '#f9fafb' }}>
-              {editandoId !== null ? `Atualizar Produto #${editandoId}` : 'Cadastrar Novo Produto'}
+            <h2 style={{ margin: '0 0 0.9rem', fontSize: '1.15rem', color: TEMA.destaqueDourado }}>
+              Gerenciar Categorias
+            </h2>
+
+            {/* Adicionar e excluir categorias */}
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '0.75rem',
+                alignItems: 'center',
+                marginBottom: '1.5rem',
+                paddingBottom: '1.25rem',
+                borderBottom: `1px solid ${TEMA.borda}`
+              }}
+            >
+              <form
+                onSubmit={adicionarCategoria}
+                style={{ display: 'flex', gap: '0.6rem', flex: 2, minWidth: '240px', flexWrap: 'wrap' }}
+              >
+                <input
+                  type="text"
+                  value={novaCategoria}
+                  onChange={(e) => setNovaCategoria(e.target.value)}
+                  placeholder="Nova categoria (ex: Jaquetas)"
+                  style={{ ...estiloInput, flex: 1, minWidth: '170px' }}
+                />
+                <button
+                  type="submit"
+                  disabled={salvando}
+                  style={{
+                    padding: '0.65rem 1.1rem',
+                    borderRadius: '10px',
+                    border: 'none',
+                    backgroundColor: TEMA.destaqueDourado,
+                    color: TEMA.destaqueTextoBotao,
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Adicionar categoria
+                </button>
+              </form>
+
+              <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                <select
+                  value={categoriaProduto}
+                  onChange={(e) => setCategoriaProduto(e.target.value)}
+                  aria-label="Selecionar categoria para excluir"
+                  style={{ ...estiloInput, minWidth: '150px', cursor: 'pointer' }}
+                >
+                  {categorias.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={excluirCategoria}
+                  disabled={salvando}
+                  style={{
+                    padding: '0.65rem 1rem',
+                    borderRadius: '10px',
+                    border: `1px solid ${TEMA.perigoBorda}`,
+                    backgroundColor: TEMA.perigoFundo,
+                    color: TEMA.perigoTexto,
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Excluir categoria
+                </button>
+              </div>
+            </div>
+
+            <h2 style={{ margin: '0 0 0.9rem', fontSize: '1.15rem', color: TEMA.destaqueDourado }}>
+              {editandoId !== null ? `Atualizar Peça #${editandoId}` : 'Cadastrar Nova Peça'}
             </h2>
 
             <form
@@ -463,33 +826,22 @@ export default function App() {
                   type="text"
                   value={nomeProduto}
                   onChange={(e) => setNomeProduto(e.target.value)}
-                  placeholder="Nome do produto"
-                  style={{
-                    flex: 2,
-                    minWidth: '180px',
-                    padding: '0.65rem 0.85rem',
-                    borderRadius: '8px',
-                    border: '1px solid #263042',
-                    backgroundColor: '#0b0d12',
-                    color: '#f9fafb'
-                  }}
+                  placeholder="Nome da peça (ex: Calça Jeans Mom)"
+                  style={{ ...estiloInput, flex: 2, minWidth: '190px' }}
                 />
 
-                <input
-                  type="text"
+                <select
                   value={categoriaProduto}
                   onChange={(e) => setCategoriaProduto(e.target.value)}
-                  placeholder="Categoria"
-                  style={{
-                    flex: 1,
-                    minWidth: '130px',
-                    padding: '0.65rem 0.85rem',
-                    borderRadius: '8px',
-                    border: '1px solid #263042',
-                    backgroundColor: '#0b0d12',
-                    color: '#f9fafb'
-                  }}
-                />
+                  aria-label="Categoria da peça"
+                  style={{ ...estiloInput, flex: 1, minWidth: '175px', cursor: 'pointer' }}
+                >
+                  {categorias.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
 
                 <input
                   type="number"
@@ -497,15 +849,8 @@ export default function App() {
                   min="0.01"
                   value={precoProduto}
                   onChange={(e) => setPrecoProduto(e.target.value)}
-                  placeholder="Preço (ex: 79.90)"
-                  style={{
-                    width: '145px',
-                    padding: '0.65rem 0.85rem',
-                    borderRadius: '8px',
-                    border: '1px solid #263042',
-                    backgroundColor: '#0b0d12',
-                    color: '#f9fafb'
-                  }}
+                  placeholder="Preço (ex: 59.90)"
+                  style={{ ...estiloInput, width: '150px' }}
                 />
               </div>
 
@@ -514,16 +859,8 @@ export default function App() {
                   type="url"
                   value={imagemUrlProduto}
                   onChange={(e) => setImagemUrlProduto(e.target.value)}
-                  placeholder="Opção 1: URL da imagem (https://...)"
-                  style={{
-                    flex: 2,
-                    minWidth: '210px',
-                    padding: '0.65rem 0.85rem',
-                    borderRadius: '8px',
-                    border: '1px solid #263042',
-                    backgroundColor: '#0b0d12',
-                    color: '#f9fafb'
-                  }}
+                  placeholder="Opção 1: URL da foto (https://...)"
+                  style={{ ...estiloInput, flex: 2, minWidth: '210px' }}
                 />
 
                 <input
@@ -532,13 +869,11 @@ export default function App() {
                   accept="image/*"
                   onChange={(e) => setArquivoImagem(e.target.files?.[0] || null)}
                   style={{
+                    ...estiloInput,
                     flex: 1,
                     minWidth: '190px',
-                    padding: '0.5rem 0.75rem',
-                    borderRadius: '8px',
-                    border: '1px solid #263042',
-                    backgroundColor: '#0b0d12',
-                    color: '#9ca3af'
+                    padding: '0.52rem 0.75rem',
+                    color: TEMA.textoSecundario
                   }}
                 />
               </div>
@@ -559,7 +894,7 @@ export default function App() {
                     alignItems: 'center',
                     gap: '0.5rem',
                     fontSize: '0.9rem',
-                    color: '#d1d5db',
+                    color: TEMA.textoSecundario,
                     cursor: 'pointer'
                   }}
                 >
@@ -568,7 +903,7 @@ export default function App() {
                     checked={disponivelProduto}
                     onChange={(e) => setDisponivelProduto(e.target.checked)}
                   />
-                  Produto disponível na vitrine
+                  Peça disponível na vitrine
                 </label>
 
                 <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
@@ -579,10 +914,10 @@ export default function App() {
                       disabled={salvando}
                       style={{
                         padding: '0.65rem 1rem',
-                        borderRadius: '8px',
-                        border: '1px solid #263042',
-                        backgroundColor: '#181e2b',
-                        color: '#d1d5db',
+                        borderRadius: '10px',
+                        border: `1px solid ${TEMA.borda}`,
+                        backgroundColor: TEMA.cardInterno,
+                        color: TEMA.textoSecundario,
                         fontWeight: 600,
                         cursor: 'pointer'
                       }}
@@ -595,12 +930,12 @@ export default function App() {
                     type="submit"
                     disabled={salvando}
                     style={{
-                      padding: '0.65rem 1.2rem',
-                      borderRadius: '8px',
+                      padding: '0.65rem 1.25rem',
+                      borderRadius: '10px',
                       border: 'none',
-                      backgroundColor: editandoId !== null ? '#2563eb' : '#16a34a',
-                      color: '#fff',
-                      fontWeight: 600,
+                      backgroundColor: TEMA.destaqueDourado,
+                      color: TEMA.destaqueTextoBotao,
+                      fontWeight: 700,
                       cursor: salvando ? 'wait' : 'pointer',
                       opacity: salvando ? 0.75 : 1
                     }}
@@ -609,7 +944,7 @@ export default function App() {
                       ? 'Salvando...'
                       : editandoId !== null
                         ? 'Salvar alterações'
-                        : 'Adicionar produto'}
+                        : 'Adicionar peça'}
                   </button>
                 </div>
               </div>
@@ -618,34 +953,46 @@ export default function App() {
         )}
 
         {carregando ? (
-          <p style={{ color: '#9ca3af', marginBottom: '2.5rem' }}>
-            Carregando catálogo...
+          <p style={{ color: TEMA.textoSecundario, marginBottom: '2.5rem' }}>
+            Carregando peças do brechó...
           </p>
-        ) : produtos.length === 0 ? (
-          <p style={{ color: '#9ca3af', marginBottom: '2.5rem' }}>
-            Nenhum produto disponível no momento.
-          </p>
+        ) : produtosFiltrados.length === 0 ? (
+          <div
+            style={{
+              backgroundColor: TEMA.card,
+              backdropFilter: 'blur(8px)',
+              border: `1px solid ${TEMA.borda}`,
+              borderRadius: '16px',
+              padding: '1.5rem',
+              marginBottom: '2.5rem',
+              color: TEMA.textoSecundario
+            }}
+          >
+            Nenhuma peça disponível na aba <strong>{abaAtiva}</strong> no momento.
+          </div>
         ) : (
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(225px, 1fr))',
-              gap: '1.25rem',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(235px, 1fr))',
+              gap: '1.35rem',
               marginBottom: '2.5rem'
             }}
           >
-            {produtos.map((produto) => (
+            {produtosFiltrados.map((produto) => (
               <article
                 key={produto.id}
                 style={{
-                  backgroundColor: '#12161f',
-                  border: '1px solid #1e2533',
-                  borderRadius: '14px',
-                  padding: '1.25rem',
+                  backgroundColor: TEMA.card,
+                  backdropFilter: 'blur(8px)',
+                  border: `1px solid ${TEMA.borda}`,
+                  borderRadius: '16px',
+                  padding: '1.15rem',
                   display: 'flex',
                   flexDirection: 'column',
                   justifyContent: 'space-between',
-                  gap: '1.15rem'
+                  gap: '1.1rem',
+                  boxShadow: '0 10px 25px rgba(0, 0, 0, 0.35)'
                 }}
               >
                 <div>
@@ -658,12 +1005,12 @@ export default function App() {
                       }}
                       style={{
                         width: '100%',
-                        height: '165px',
+                        height: '190px',
                         objectFit: 'cover',
-                        borderRadius: '10px',
-                        border: '1px solid #1e2533',
-                        marginBottom: '0.75rem',
-                        backgroundColor: '#0b0d12'
+                        borderRadius: '12px',
+                        border: `1px solid ${TEMA.borda}`,
+                        marginBottom: '0.85rem',
+                        backgroundColor: TEMA.cardInterno
                       }}
                     />
                   )}
@@ -672,22 +1019,35 @@ export default function App() {
                     style={{
                       display: 'inline-block',
                       fontSize: '0.72rem',
-                      fontWeight: 600,
+                      fontWeight: 700,
+                      letterSpacing: '0.04em',
                       textTransform: 'uppercase',
-                      padding: '0.25rem 0.6rem',
+                      padding: '0.25rem 0.65rem',
                       borderRadius: '999px',
-                      backgroundColor: 'rgba(59, 130, 246, 0.14)',
-                      color: '#93c5fd'
+                      backgroundColor: TEMA.badgeFundo,
+                      color: TEMA.destaqueDourado
                     }}
                   >
                     {produto.categoria}
                   </span>
 
-                  <h2 style={{ margin: '0.7rem 0 0.4rem', fontSize: '1.05rem', color: '#f9fafb' }}>
+                  <h2
+                    style={{
+                      margin: '0.7rem 0 0.4rem',
+                      fontSize: '1.08rem',
+                      color: TEMA.textoPrincipal
+                    }}
+                  >
                     {produto.nome}
                   </h2>
 
-                  <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>
+                  <div
+                    style={{
+                      fontSize: '1.2rem',
+                      fontWeight: 700,
+                      color: TEMA.destaqueDourado
+                    }}
+                  >
                     {formatarMoeda(produto.preco)}
                   </div>
                 </div>
@@ -696,34 +1056,55 @@ export default function App() {
                   <button
                     onClick={() => adicionarAoCarrinho(produto)}
                     style={{
-                      padding: '0.65rem 1rem',
-                      borderRadius: '8px',
+                      padding: '0.7rem 1rem',
+                      borderRadius: '10px',
                       border: 'none',
-                      backgroundColor: '#3b82f6',
-                      color: '#fff',
-                      fontWeight: 600,
+                      backgroundColor: TEMA.destaqueDourado,
+                      color: TEMA.destaqueTextoBotao,
+                      fontWeight: 700,
                       cursor: 'pointer'
                     }}
                   >
-                    Adicionar ao carrinho
+                    Adicionar à sacola
                   </button>
 
                   {modoVendedor && (
-                    <button
-                      type="button"
-                      onClick={() => iniciarEdicao(produto)}
-                      style={{
-                        padding: '0.55rem 1rem',
-                        borderRadius: '8px',
-                        border: '1px solid #263042',
-                        backgroundColor: '#181e2b',
-                        color: '#93c5fd',
-                        fontWeight: 600,
-                        cursor: 'pointer'
-                      }}
-                    >
-                      Editar produto
-                    </button>
+                    <div style={{ display: 'flex', gap: '0.5rem' }}>
+                      <button
+                        type="button"
+                        onClick={() => iniciarEdicao(produto)}
+                        style={{
+                          flex: 1,
+                          padding: '0.55rem 0.75rem',
+                          borderRadius: '10px',
+                          border: `1px solid ${TEMA.bordaForte}`,
+                          backgroundColor: TEMA.cardInterno,
+                          color: TEMA.destaqueDourado,
+                          fontWeight: 600,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Editar peça
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => excluirProduto(produto)}
+                        disabled={excluindoId === produto.id}
+                        style={{
+                          flex: 1,
+                          padding: '0.55rem 0.75rem',
+                          borderRadius: '10px',
+                          border: `1px solid ${TEMA.perigoBorda}`,
+                          backgroundColor: TEMA.perigoFundo,
+                          color: TEMA.perigoTexto,
+                          fontWeight: 600,
+                          cursor: excluindoId === produto.id ? 'wait' : 'pointer'
+                        }}
+                      >
+                        {excluindoId === produto.id ? 'Excluindo...' : 'Excluir peça'}
+                      </button>
+                    </div>
                   )}
                 </div>
               </article>
@@ -733,19 +1114,21 @@ export default function App() {
 
         <section
           style={{
-            backgroundColor: '#12161f',
-            border: '1px solid #1e2533',
-            borderRadius: '14px',
-            padding: '1.5rem'
+            backgroundColor: TEMA.card,
+            backdropFilter: 'blur(10px)',
+            border: `1px solid ${TEMA.borda}`,
+            borderRadius: '18px',
+            padding: '1.5rem 1.75rem',
+            boxShadow: '0 12px 30px rgba(0, 0, 0, 0.35)'
           }}
         >
-          <h2 style={{ margin: '0 0 1rem', fontSize: '1.2rem', color: '#f9fafb' }}>
-            Resumo do Carrinho
+          <h2 style={{ margin: '0 0 1rem', fontSize: '1.22rem', color: TEMA.textoPrincipal }}>
+            Sua Sacola
           </h2>
 
           {carrinho.length === 0 ? (
-            <p style={{ color: '#9ca3af', margin: 0, fontSize: '0.925rem' }}>
-              Seu carrinho está vazio no momento. Adicione algum produto da vitrine.
+            <p style={{ color: TEMA.textoSecundario, margin: 0, fontSize: '0.925rem' }}>
+              Sua sacola está vazia no momento. Escolha uma peça exclusiva acima.
             </p>
           ) : (
             <>
@@ -757,14 +1140,14 @@ export default function App() {
                     justifyContent: 'space-between',
                     alignItems: 'center',
                     padding: '0.85rem 0',
-                    borderBottom: '1px solid #1e2533',
+                    borderBottom: `1px solid ${TEMA.borda}`,
                     gap: '1rem',
                     flexWrap: 'wrap'
                   }}
                 >
                   <div>
-                    <div style={{ fontWeight: 600, color: '#f9fafb' }}>{item.nome}</div>
-                    <div style={{ fontSize: '0.85rem', color: '#9ca3af' }}>
+                    <div style={{ fontWeight: 600, color: TEMA.textoPrincipal }}>{item.nome}</div>
+                    <div style={{ fontSize: '0.85rem', color: TEMA.textoSecundario }}>
                       {formatarMoeda(item.preco)} cada · Subtotal:{' '}
                       {formatarMoeda(Number(item.preco) * item.qtd)}
                     </div>
@@ -776,10 +1159,10 @@ export default function App() {
                       style={{
                         width: '30px',
                         height: '30px',
-                        borderRadius: '7px',
-                        border: '1px solid #263042',
-                        backgroundColor: '#181e2b',
-                        color: '#f3f4f6',
+                        borderRadius: '8px',
+                        border: `1px solid ${TEMA.borda}`,
+                        backgroundColor: TEMA.cardInterno,
+                        color: TEMA.textoPrincipal,
                         fontWeight: 600,
                         cursor: 'pointer'
                       }}
@@ -794,10 +1177,10 @@ export default function App() {
                       style={{
                         width: '30px',
                         height: '30px',
-                        borderRadius: '7px',
-                        border: '1px solid #263042',
-                        backgroundColor: '#181e2b',
-                        color: '#f3f4f6',
+                        borderRadius: '8px',
+                        border: `1px solid ${TEMA.borda}`,
+                        backgroundColor: TEMA.cardInterno,
+                        color: TEMA.textoPrincipal,
                         fontWeight: 600,
                         cursor: 'pointer'
                       }}
@@ -814,12 +1197,12 @@ export default function App() {
                   justifyContent: 'space-between',
                   alignItems: 'center',
                   marginTop: '1.25rem',
-                  fontSize: '1.2rem',
-                  color: '#f9fafb'
+                  fontSize: '1.22rem',
+                  color: TEMA.textoPrincipal
                 }}
               >
                 <span>Total do pedido</span>
-                <strong>{formatarMoeda(totalValor)}</strong>
+                <strong style={{ color: TEMA.destaqueDourado }}>{formatarMoeda(totalValor)}</strong>
               </div>
 
               <a
@@ -830,16 +1213,16 @@ export default function App() {
                   display: 'block',
                   textAlign: 'center',
                   marginTop: '1.25rem',
-                  padding: '0.85rem 1rem',
-                  borderRadius: '10px',
-                  backgroundColor: '#16a34a',
+                  padding: '0.9rem 1rem',
+                  borderRadius: '12px',
+                  backgroundColor: TEMA.whatsapp,
                   color: '#ffffff',
                   textDecoration: 'none',
                   fontWeight: 700,
-                  fontSize: '0.95rem'
+                  fontSize: '0.96rem'
                 }}
               >
-                Finalizar compra no WhatsApp
+                Finalizar pedido no WhatsApp
               </a>
             </>
           )}
