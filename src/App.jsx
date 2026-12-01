@@ -4,15 +4,27 @@ const SUPABASE_URL = 'https://qrkowjrlfxypdvlrbnyk.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_vNN9Qr0UXO8fn55y9FD7CQ_rwrs_SqV';
 const BUCKET_IMAGENS = 'produtos';
 const CHAVE_STORAGE_CATEGORIAS = 'brecho_ro_categorias_v1';
+const CHAVE_SACOLA = 'brecho_reveste_sacola_v1';
+const CHAVE_FAVORITOS = 'brecho_reveste_favoritos_v1';
 
-// Personalização da marca e foto de fundo
-const NOME_LOJA = 'Brechó Online da Rô';
+// Música padrão da loja (coloque o arquivo em public/musica-fundo.mp3)
+const URL_MUSICA_PADRAO = '/musica-fundo.mp3';
+const VOLUME_MUSICA_PADRAO = 0.25;
+
+// Personalização da marca, foto de fundo e contato
+const NOME_LOJA = 'Brechó Online ReVeste';
 const SUBTITULO_LOJA = 'Peças selecionadas com estilo, preço justo e pedido rápido no WhatsApp';
 const IMAGEM_FUNDO_SITE =
   'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=1600&q=80';
+const INSTAGRAM_LOJA = '@brechoonlinereveste';
+const LOCAL_RETIRADA = 'Retirada combinada via WhatsApp · Enviamos para toda a região';
+const HORARIO_ATENDIMENTO = 'Todos os dias';
 
-// Abas iniciais da vitrine
-const CATEGORIAS_INICIAIS = [
+// Cupons de desconto ativos (código em maiúsculo -> percentual de desconto)
+
+
+
+const CATEGORIAS_FALLBACK = [
   'Calças',
   'Sapatos',
   'Acessórios',
@@ -21,11 +33,19 @@ const CATEGORIAS_INICIAIS = [
   'Outros'
 ];
 
+const ESTADOS_PECA = [
+  'Novo com etiqueta',
+  'Seminovo',
+  'Ótimo estado',
+  'Bom estado'
+];
+
 const urlLimpa = SUPABASE_URL.trim().replace(/\/+$/, '').replace(/\/rest\/v1\/?$/, '');
 const ENDPOINT_PRODUTOS = `${urlLimpa}/rest/v1/produtos`;
+const ENDPOINT_CATEGORIAS = `${urlLimpa}/rest/v1/categorias`;
 
-// Substitua pelo número real da Rô: 55 (Brasil) + DDD + número (somente dígitos)
-const TELEFONE_VENDEDOR = '5564999999999';
+// Substitua pelo número real da loja: 55 (Brasil) + DDD + número (somente dígitos)
+const TELEFONE_VENDEDOR = '5564993302005';
 
 // Credenciais do painel do vendedor
 const USUARIO_VENDEDOR = 'vendedor';
@@ -57,112 +77,378 @@ const TEMA = {
 const formatarMoeda = (valor) =>
   Number(valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-const carregarCategoriasSalvas = () => {
-  try {
-    const bruto = localStorage.getItem(CHAVE_STORAGE_CATEGORIAS);
-    if (!bruto) return CATEGORIAS_INICIAIS;
-    const parsed = JSON.parse(bruto);
-    if (!Array.isArray(parsed) || parsed.length === 0) return CATEGORIAS_INICIAIS;
-    return parsed.filter(Boolean);
-  } catch {
-    return CATEGORIAS_INICIAIS;
+async function comprimirImagem(arquivo, larguraMax = 1100, qualidade = 0.82) {
+  if (!arquivo || !arquivo.type.startsWith('image/')) return arquivo;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    const urlTemp = URL.createObjectURL(arquivo);
+
+    img.onload = () => {
+      URL.revokeObjectURL(urlTemp);
+      let { width, height } = img;
+
+      if (width > larguraMax) {
+        height = Math.round((height * larguraMax) / width);
+        width = larguraMax;
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(arquivo);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            resolve(arquivo);
+            return;
+          }
+          const nomeBase = arquivo.name.replace(/\.[^/.]+$/, '');
+          resolve(new File([blob], `${nomeBase}.jpg`, { type: 'image/jpeg' }));
+        },
+        'image/jpeg',
+        qualidade
+      );
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(urlTemp);
+      resolve(arquivo);
+    };
+
+    img.src = urlTemp;
+  });
+}
+
+function obterFotosProduto(produto) {
+  const lista = [];
+  if (produto.imagem_url) lista.push(produto.imagem_url);
+  if (Array.isArray(produto.imagens_extras)) {
+    for (const extra of produto.imagens_extras) {
+      if (extra && !lista.includes(extra)) lista.push(extra);
+    }
   }
-};
+  return lista;
+}
 
 export default function App() {
+  const [ehMobile, setEhMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+
+  const audioRef = useRef(null);
+  const [musicaTocando, setMusicaTocando] = useState(false);
+
   const [produtos, setProdutos] = useState([]);
-  const [categorias, setCategorias] = useState(carregarCategoriasSalvas);
+  const [categorias, setCategorias] = useState(CATEGORIAS_FALLBACK);
   const [novaCategoria, setNovaCategoria] = useState('');
   const [carregando, setCarregando] = useState(true);
   const [erroApi, setErroApi] = useState('');
+  const [avisoCopia, setAvisoCopia] = useState('');
   const [salvando, setSalvando] = useState(false);
-  const [excluindoId, setExcluindoId] = useState(null);
-  const [carrinho, setCarrinho] = useState([]);
-  const [abaAtiva, setAbaAtiva] = useState('Todas');
+  const [processandoId, setProcessandoId] = useState(null);
 
-  // Estados do acesso e formulário do vendedor
+  const [abaAtiva, setAbaAtiva] = useState('Todas');
+  const [tamanhoFiltro, setTamanhoFiltro] = useState('Todos');
+  const [buscaNome, setBuscaNome] = useState('');
+  const [ordenacao, setOrdenacao] = useState('recentes');
+  const [apenasFavoritos, setApenasFavoritos] = useState(false);
+  const [mostrarVendidos, setMostrarVendidos] = useState(false);
+
+  const [indiceFotoCard, setIndiceFotoCard] = useState({});
+  const [fotoZoom, setFotoZoom] = useState(null);
+
+  const [favoritos, setFavoritos] = useState(() => {
+    try {
+      const salvo = localStorage.getItem(CHAVE_FAVORITOS);
+      return salvo ? JSON.parse(salvo) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [carrinho, setCarrinho] = useState(() => {
+    try {
+      const salvo = localStorage.getItem(CHAVE_SACOLA);
+      return salvo ? JSON.parse(salvo) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [cupomInput, setCupomInput] = useState('');
+  const [cupomAplicado, setCupomAplicado] = useState(null);
+  const [tipoEntrega, setTipoEntrega] = useState('Retirar no local');
+  const [enderecoEntrega, setEnderecoEntrega] = useState('');
+  const [formaPagamento, setFormaPagamento] = useState('Pix');
+
   const [modoVendedor, setModoVendedor] = useState(false);
   const [mostrarLogin, setMostrarLogin] = useState(false);
   const [usuarioInput, setUsuarioInput] = useState('');
   const [senhaInput, setSenhaInput] = useState('');
   const [erroLogin, setErroLogin] = useState('');
 
-  // Estados de cadastro e edição (PATCH)
   const [editandoId, setEditandoId] = useState(null);
   const [nomeProduto, setNomeProduto] = useState('');
-  const [categoriaProduto, setCategoriaProduto] = useState(
-    carregarCategoriasSalvas()[0] || 'Calças'
-  );
+  const [categoriaProduto, setCategoriaProduto] = useState('Calças');
+  const [tamanhoProduto, setTamanhoProduto] = useState('M');
+  const [estadoProduto, setEstadoProduto] = useState('Seminovo');
   const [precoProduto, setPrecoProduto] = useState('');
   const [imagemUrlProduto, setImagemUrlProduto] = useState('');
-  const [arquivoImagem, setArquivoImagem] = useState(null);
+  const [imagensExtrasTexto, setImagensExtrasTexto] = useState('');
+  const [arquivosImagens, setArquivosImagens] = useState([]);
   const [disponivelProduto, setDisponivelProduto] = useState(true);
 
   const inputArquivoRef = useRef(null);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(CHAVE_STORAGE_CATEGORIAS, JSON.stringify(categorias));
-    } catch {
-      // Ignora erro de armazenamento local caso indisponível
+    const atualizarTamanhoTela = () => {
+      setEhMobile(window.innerWidth < 640);
+    };
+    window.addEventListener('resize', atualizarTamanhoTela);
+    return () => window.removeEventListener('resize', atualizarTamanhoTela);
+  }, []);
+
+  // Tenta iniciar automaticamente ao abrir e garante reprodução no primeiro gesto em telas sensíveis ao toque
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    audio.volume = VOLUME_MUSICA_PADRAO;
+    audio.loop = true;
+
+    let desbloqueado = false;
+    let pausadoManual = false;
+
+    const limparOuvintes = () => {
+      document.removeEventListener('pointerdown', tocarNoPrimeiroGesto, true);
+      document.removeEventListener('touchstart', tocarNoPrimeiroGesto, true);
+      document.removeEventListener('keydown', tocarNoPrimeiroGesto, true);
+    };
+
+    const tocarNoPrimeiroGesto = async () => {
+      if (desbloqueado || pausadoManual || !audioRef.current) return;
+      try {
+        audioRef.current.volume = VOLUME_MUSICA_PADRAO;
+        audioRef.current.loop = true;
+        await audioRef.current.play();
+        desbloqueado = true;
+        setMusicaTocando(true);
+        limparOuvintes();
+      } catch {
+        // Mantém ouvintes ativos caso o áudio ainda esteja carregando
+      }
+    };
+
+    const tentarAutoplayInicial = async () => {
+      try {
+        await audio.play();
+        desbloqueado = true;
+        setMusicaTocando(true);
+        limparOuvintes();
+      } catch {
+        setMusicaTocando(false);
+        document.addEventListener('pointerdown', tocarNoPrimeiroGesto, {
+          capture: true,
+          passive: true
+        });
+        document.addEventListener('touchstart', tocarNoPrimeiroGesto, {
+          capture: true,
+          passive: true
+        });
+        document.addEventListener('keydown', tocarNoPrimeiroGesto, { capture: true });
+      }
+    };
+
+    tentarAutoplayInicial();
+
+    const aoPausar = () => {
+      if (audio.paused && !desbloqueado) {
+        pausadoManual = true;
+      }
+    };
+
+    audio.addEventListener('pause', aoPausar);
+
+    return () => {
+      audio.removeEventListener('pause', aoPausar);
+      limparOuvintes();
+    };
+  }, []);
+
+  const alternarMusica = async () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    if (!audio.paused) {
+      audio.pause();
+      setMusicaTocando(false);
+      return;
     }
-  }, [categorias]);
+
+    try {
+      audio.volume = VOLUME_MUSICA_PADRAO;
+      audio.loop = true;
+      await audio.play();
+      setMusicaTocando(true);
+    } catch {
+      setErroApi('Não foi possível reproduzir o arquivo de áudio.');
+    }
+  };
 
   useEffect(() => {
-    async function carregarProdutos() {
+    try {
+      localStorage.setItem(CHAVE_SACOLA, JSON.stringify(carrinho));
+    } catch {
+      // Ignora erro de armazenamento local
+    }
+  }, [carrinho]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CHAVE_FAVORITOS, JSON.stringify(favoritos));
+    } catch {
+      // Ignora erro de armazenamento local
+    }
+  }, [favoritos]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const buscaUrl = params.get('peca');
+    if (buscaUrl) {
+      setBuscaNome(buscaUrl);
+    }
+  }, []);
+
+  useEffect(() => {
+    async function carregarDadosIniciais() {
       try {
         setCarregando(true);
         setErroApi('');
-        const resposta = await fetch(
-          `${ENDPOINT_PRODUTOS}?select=*&disponivel=eq.true&order=id.asc`,
-          { headers: headersSupabase }
-        );
-        const corpo = await resposta.json().catch(() => null);
-        if (!resposta.ok) {
-          const detalhe = corpo?.message || corpo?.error || `HTTP ${resposta.status}`;
+
+        const [respProdutos, respCategorias] = await Promise.all([
+          fetch(`${ENDPOINT_PRODUTOS}?select=*&order=id.desc`, {
+            headers: headersSupabase
+          }),
+          fetch(`${ENDPOINT_CATEGORIAS}?select=*&order=id.asc`, {
+            headers: headersSupabase
+          }).catch(() => null)
+        ]);
+
+        const corpoProdutos = await respProdutos.json().catch(() => null);
+        if (!respProdutos.ok) {
+          const detalhe =
+            corpoProdutos?.message || corpoProdutos?.error || `HTTP ${respProdutos.status}`;
           throw new Error(detalhe);
         }
 
-        const lista = Array.isArray(corpo) ? corpo : [];
-        setProdutos(lista);
+        const listaProdutos = Array.isArray(corpoProdutos) ? corpoProdutos : [];
+        setProdutos(listaProdutos);
 
-        setCategorias((atuais) => {
-          const mescladas = [...atuais];
-          for (const prod of lista) {
-            const cat = (prod.categoria || '').trim();
-            if (cat && !mescladas.some((item) => item.toLowerCase() === cat.toLowerCase())) {
-              mescladas.push(cat);
-            }
+        setCarrinho((atual) =>
+          atual.filter((itemSacola) => {
+            const noBanco = listaProdutos.find((p) => p.id === itemSacola.id);
+            return noBanco && noBanco.disponivel !== false;
+          })
+        );
+
+        let listaCategorias = [...CATEGORIAS_FALLBACK];
+        if (respCategorias && respCategorias.ok) {
+          const corpoCat = await respCategorias.json().catch(() => null);
+          if (Array.isArray(corpoCat) && corpoCat.length > 0) {
+            listaCategorias = corpoCat.map((c) => c.nome).filter(Boolean);
           }
-          return mescladas;
-        });
+        }
+
+        for (const prod of listaProdutos) {
+          const cat = (prod.categoria || '').trim();
+          if (cat && !listaCategorias.some((item) => item.toLowerCase() === cat.toLowerCase())) {
+            listaCategorias.push(cat);
+          }
+        }
+
+        setCategorias(listaCategorias);
+        if (listaCategorias.length > 0) {
+          setCategoriaProduto(listaCategorias[0]);
+        }
       } catch (erro) {
-        setErroApi(`Não foi possível carregar os produtos: ${erro.message}`);
+        setErroApi(`Não foi possível carregar a loja: ${erro.message}`);
         console.error(erro);
       } finally {
         setCarregando(false);
       }
     }
 
-    carregarProdutos();
+    carregarDadosIniciais();
   }, []);
 
-  const adicionarCategoria = (e) => {
+  const alternarFavorito = (id) => {
+    setFavoritos((atual) =>
+      atual.includes(id) ? atual.filter((item) => item !== id) : [...atual, id]
+    );
+  };
+
+  const compartilharPeca = async (produto) => {
+    const urlBase = `${window.location.origin}${window.location.pathname}?peca=${encodeURIComponent(produto.nome)}`;
+    const texto = `Olha essa peça no ${NOME_LOJA}: ${produto.nome} (${produto.tamanho || 'Único'}) por ${formatarMoeda(produto.preco)}!`;
+
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: produto.nome, text: texto, url: urlBase });
+        return;
+      }
+      await navigator.clipboard.writeText(`${texto}\n${urlBase}`);
+      setAvisoCopia(`Link de "${produto.nome}" copiado! Cole nos Status ou Instagram.`);
+      setTimeout(() => setAvisoCopia(''), 3500);
+    } catch {
+      setAvisoCopia(`Link da peça: ${urlBase}`);
+      setTimeout(() => setAvisoCopia(''), 4000);
+    }
+  };
+
+  const adicionarCategoria = async (e) => {
     e.preventDefault();
     const limpa = novaCategoria.trim();
     if (!limpa) return;
 
-    const jaExiste = categorias.some((c) => c.toLowerCase() === limpa.toLowerCase());
-    if (jaExiste) {
+    if (categorias.some((c) => c.toLowerCase() === limpa.toLowerCase())) {
       setErroApi('Essa categoria já existe.');
       return;
     }
 
-    setErroApi('');
-    const atualizadas = [...categorias, limpa];
-    setCategorias(atualizadas);
-    setCategoriaProduto(limpa);
-    setNovaCategoria('');
+    try {
+      setSalvando(true);
+      setErroApi('');
+
+      const resposta = await fetch(ENDPOINT_CATEGORIAS, {
+        method: 'POST',
+        headers: {
+          ...headersSupabase,
+          Prefer: 'return=representation'
+        },
+        body: JSON.stringify({ nome: limpa })
+      });
+
+      if (!resposta.ok) {
+        const corpo = await resposta.json().catch(() => null);
+        throw new Error(corpo?.message || `HTTP ${resposta.status}`);
+      }
+
+      setCategorias((atual) => [...atual, limpa]);
+      setCategoriaProduto(limpa);
+      setNovaCategoria('');
+    } catch (erro) {
+      setErroApi(`Erro ao criar categoria no Supabase: ${erro.message}`);
+      console.error(erro);
+    } finally {
+      setSalvando(false);
+    }
   };
 
   const excluirCategoria = async () => {
@@ -182,16 +468,17 @@ export default function App() {
       setSalvando(true);
       setErroApi('');
 
-      const destino = categorias.find(
-        (c) => c.toLowerCase() === 'outros' && c.toLowerCase() !== alvo.toLowerCase()
-      ) || 'Outros';
+      const destino =
+        categorias.find(
+          (c) => c.toLowerCase() === 'outros' && c.toLowerCase() !== alvo.toLowerCase()
+        ) || 'Outros';
 
       const pecasAfetadas = produtos.filter(
         (p) => (p.categoria || '').trim().toLowerCase() === alvo.toLowerCase()
       );
 
       if (pecasAfetadas.length > 0) {
-        const respostaUpdate = await fetch(
+        const respMove = await fetch(
           `${ENDPOINT_PRODUTOS}?categoria=eq.${encodeURIComponent(alvo)}`,
           {
             method: 'PATCH',
@@ -203,10 +490,9 @@ export default function App() {
           }
         );
 
-        if (!respostaUpdate.ok) {
-          const corpo = await respostaUpdate.json().catch(() => null);
-          const detalhe = corpo?.message || corpo?.error || `HTTP ${respostaUpdate.status}`;
-          throw new Error(`Falha ao mover peças da categoria: ${detalhe}`);
+        if (!respMove.ok) {
+          const corpo = await respMove.json().catch(() => null);
+          throw new Error(corpo?.message || `HTTP ${respMove.status}`);
         }
 
         setProdutos((atual) =>
@@ -218,9 +504,15 @@ export default function App() {
         );
       }
 
-      const restantes = categorias.filter(
-        (c) => c.toLowerCase() !== alvo.toLowerCase()
-      );
+      await fetch(`${ENDPOINT_CATEGORIAS}?nome=eq.${encodeURIComponent(alvo)}`, {
+        method: 'DELETE',
+        headers: {
+          ...headersSupabase,
+          Prefer: 'return=minimal'
+        }
+      });
+
+      const restantes = categorias.filter((c) => c.toLowerCase() !== alvo.toLowerCase());
       const listaFinal = restantes.some((c) => c.toLowerCase() === destino.toLowerCase())
         ? restantes
         : [...restantes, destino];
@@ -242,9 +534,12 @@ export default function App() {
     setEditandoId(null);
     setNomeProduto('');
     setCategoriaProduto(categorias[0] || 'Calças');
+    setTamanhoProduto('M');
+    setEstadoProduto('Seminovo');
     setPrecoProduto('');
     setImagemUrlProduto('');
-    setArquivoImagem(null);
+    setImagensExtrasTexto('');
+    setArquivosImagens([]);
     setDisponivelProduto(true);
     if (inputArquivoRef.current) {
       inputArquivoRef.current.value = '';
@@ -259,9 +554,14 @@ export default function App() {
     setEditandoId(produto.id);
     setNomeProduto(produto.nome || '');
     setCategoriaProduto(catProduto);
+    setTamanhoProduto(produto.tamanho || 'Único');
+    setEstadoProduto(produto.estado || 'Seminovo');
     setPrecoProduto(String(produto.preco ?? ''));
     setImagemUrlProduto(produto.imagem_url || '');
-    setArquivoImagem(null);
+    setImagensExtrasTexto(
+      Array.isArray(produto.imagens_extras) ? produto.imagens_extras.join(', ') : ''
+    );
+    setArquivosImagens([]);
     setDisponivelProduto(produto.disponivel !== false);
     if (inputArquivoRef.current) {
       inputArquivoRef.current.value = '';
@@ -285,35 +585,53 @@ export default function App() {
   const sairModoVendedor = () => {
     setModoVendedor(false);
     setMostrarLogin(false);
+    setMostrarVendidos(false);
     limparFormulario();
   };
 
-  const resolverImagemProduto = async () => {
-    if (arquivoImagem) {
-      const extensao = arquivoImagem.name.split('.').pop()?.toLowerCase() || 'jpg';
-      const nomeArquivo = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${extensao}`;
-      const caminhoUpload = `${urlLimpa}/storage/v1/object/${BUCKET_IMAGENS}/${nomeArquivo}`;
+  const enviarArquivoParaStorage = async (arquivoOriginal) => {
+    const arquivoOtimizado = await comprimirImagem(arquivoOriginal);
+    const extensao = arquivoOtimizado.name.split('.').pop()?.toLowerCase() || 'jpg';
+    const nomeArquivo = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${extensao}`;
+    const caminhoUpload = `${urlLimpa}/storage/v1/object/${BUCKET_IMAGENS}/${nomeArquivo}`;
 
-      const respostaUpload = await fetch(caminhoUpload, {
-        method: 'POST',
-        headers: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-          'Content-Type': arquivoImagem.type || 'application/octet-stream',
-          'x-upsert': 'true'
-        },
-        body: arquivoImagem
-      });
+    const respostaUpload = await fetch(caminhoUpload, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': arquivoOtimizado.type || 'image/jpeg',
+        'x-upsert': 'true'
+      },
+      body: arquivoOtimizado
+    });
 
-      if (!respostaUpload.ok) {
-        const erroTexto = await respostaUpload.text().catch(() => '');
-        throw new Error(`Falha no upload da imagem: ${erroTexto || respostaUpload.status}`);
-      }
-
-      return `${urlLimpa}/storage/v1/object/public/${BUCKET_IMAGENS}/${nomeArquivo}`;
+    if (!respostaUpload.ok) {
+      const erroTexto = await respostaUpload.text().catch(() => '');
+      throw new Error(`Falha no upload da imagem: ${erroTexto || respostaUpload.status}`);
     }
 
-    return imagemUrlProduto.trim() || null;
+    return `${urlLimpa}/storage/v1/object/public/${BUCKET_IMAGENS}/${nomeArquivo}`;
+  };
+
+  const resolverImagensProduto = async () => {
+    const urlsEnviadas = [];
+    for (const arq of arquivosImagens) {
+      const urlPublica = await enviarArquivoParaStorage(arq);
+      urlsEnviadas.push(urlPublica);
+    }
+
+    const extrasManuais = imagensExtrasTexto
+      .split(/[\n,]+/)
+      .map((u) => u.trim())
+      .filter(Boolean);
+
+    const principal = urlsEnviadas[0] || imagemUrlProduto.trim() || null;
+    const extras = [...urlsEnviadas.slice(1), ...extrasManuais].filter(
+      (u) => u && u !== principal
+    );
+
+    return { principal, extras };
   };
 
   const salvarProduto = async (e) => {
@@ -329,14 +647,17 @@ export default function App() {
       setSalvando(true);
       setErroApi('');
 
-      const imagemFinal = await resolverImagemProduto();
+      const { principal, extras } = await resolverImagensProduto();
       const categoriaFinal = categoriaProduto.trim() || categorias[0] || 'Outros';
 
       const payload = {
         nome: nomeProduto.trim(),
         categoria: categoriaFinal,
+        tamanho: tamanhoProduto.trim() || 'Único',
+        estado: estadoProduto.trim() || 'Seminovo',
         preco: precoNumerico,
-        imagem_url: imagemFinal,
+        imagem_url: principal,
+        imagens_extras: extras,
         disponivel: Boolean(disponivelProduto)
       };
 
@@ -365,12 +686,9 @@ export default function App() {
       const [produtoSalvo] = Array.isArray(corpo) ? corpo : [corpo];
 
       if (emEdicao) {
-        setProdutos((atual) => {
-          const semAntigo = atual.filter((item) => item.id !== editandoId);
-          return produtoSalvo?.disponivel === false
-            ? semAntigo
-            : [...semAntigo, produtoSalvo].sort((a, b) => Number(a.id) - Number(b.id));
-        });
+        setProdutos((atual) =>
+          atual.map((item) => (item.id === editandoId ? { ...item, ...produtoSalvo } : item))
+        );
         setCarrinho((atual) =>
           produtoSalvo?.disponivel === false
             ? atual.filter((item) => item.id !== editandoId)
@@ -378,8 +696,8 @@ export default function App() {
                 item.id === editandoId ? { ...item, ...produtoSalvo } : item
               )
         );
-      } else if (produtoSalvo && produtoSalvo.disponivel !== false) {
-        setProdutos((atual) => [...atual, produtoSalvo]);
+      } else if (produtoSalvo) {
+        setProdutos((atual) => [produtoSalvo, ...atual]);
       }
 
       limparFormulario();
@@ -391,12 +709,49 @@ export default function App() {
     }
   };
 
+  const alternarDisponibilidadePeca = async (produto) => {
+    const novoStatus = produto.disponivel === false;
+    try {
+      setProcessandoId(produto.id);
+      setErroApi('');
+
+      const resposta = await fetch(`${ENDPOINT_PRODUTOS}?id=eq.${produto.id}`, {
+        method: 'PATCH',
+        headers: {
+          ...headersSupabase,
+          Prefer: 'return=representation'
+        },
+        body: JSON.stringify({ disponivel: novoStatus })
+      });
+
+      const corpo = await resposta.json().catch(() => null);
+      if (!resposta.ok) {
+        throw new Error(corpo?.message || `HTTP ${resposta.status}`);
+      }
+
+      setProdutos((atual) =>
+        atual.map((item) =>
+          item.id === produto.id ? { ...item, disponivel: novoStatus } : item
+        )
+      );
+
+      if (!novoStatus) {
+        setCarrinho((atual) => atual.filter((item) => item.id !== produto.id));
+      }
+    } catch (erro) {
+      setErroApi(`Erro ao atualizar status da peça: ${erro.message}`);
+      console.error(erro);
+    } finally {
+      setProcessandoId(null);
+    }
+  };
+
   const excluirProduto = async (produto) => {
     const confirmar = window.confirm(`Deseja realmente excluir a peça "${produto.nome}"?`);
     if (!confirmar) return;
 
     try {
-      setExcluindoId(produto.id);
+      setProcessandoId(produto.id);
       setErroApi('');
 
       const resposta = await fetch(`${ENDPOINT_PRODUTOS}?id=eq.${produto.id}`, {
@@ -409,8 +764,7 @@ export default function App() {
 
       if (!resposta.ok) {
         const corpo = await resposta.json().catch(() => null);
-        const detalhe = corpo?.message || corpo?.error || `HTTP ${resposta.status}`;
-        throw new Error(detalhe);
+        throw new Error(corpo?.message || `HTTP ${resposta.status}`);
       }
 
       setProdutos((atual) => atual.filter((item) => item.id !== produto.id));
@@ -423,11 +777,12 @@ export default function App() {
       setErroApi(`Erro ao excluir peça: ${erro.message}`);
       console.error(erro);
     } finally {
-      setExcluindoId(null);
+      setProcessandoId(null);
     }
   };
 
   const adicionarAoCarrinho = (produto) => {
+    if (produto.disponivel === false) return;
     setCarrinho((atual) => {
       const existente = atual.find((item) => item.id === produto.id);
       if (existente) {
@@ -442,85 +797,250 @@ export default function App() {
   const alterarQuantidade = (id, delta) => {
     setCarrinho((atual) =>
       atual
-        .map((item) =>
-          item.id === id ? { ...item, qtd: item.qtd + delta } : item
-        )
+        .map((item) => (item.id === id ? { ...item, qtd: item.qtd + delta } : item))
         .filter((item) => item.qtd > 0)
     );
   };
 
-  const abasVitrine = ['Todas', ...categorias];
+  const aplicarCupom = (e) => {
+    e.preventDefault();
+    const codigo = cupomInput.trim().toUpperCase();
+    if (!codigo) return;
+    const percentual = CUPONS_DESCONTO[codigo];
+    if (!percentual) {
+      setErroApi('Cupom inválido ou expirado.');
+      return;
+    }
+    setErroApi('');
+    setCupomAplicado({ codigo, percentual });
+    setCupomInput('');
+  };
 
-  const produtosFiltrados =
-    abaAtiva === 'Todas'
-      ? produtos
-      : produtos.filter(
-          (p) => (p.categoria || '').trim().toLowerCase() === abaAtiva.toLowerCase()
-        );
+  const pecasAtivas = produtos.filter((p) => p.disponivel !== false);
+  const pecasVendidas = produtos.filter((p) => p.disponivel === false);
+  const baseListagem = modoVendedor && mostrarVendidos ? pecasVendidas : pecasAtivas;
+
+  const valorTotalEstoque = pecasAtivas.reduce((s, p) => s + Number(p.preco || 0), 0);
+  const valorTotalVendido = pecasVendidas.reduce((s, p) => s + Number(p.preco || 0), 0);
+
+  const tamanhosDisponiveis = [
+    'Todos',
+    ...Array.from(
+      new Set(baseListagem.map((p) => (p.tamanho || '').trim()).filter(Boolean))
+    )
+  ];
+
+  const contarPorCategoria = (nomeAba) => {
+    if (nomeAba === 'Todas') return baseListagem.length;
+    return baseListagem.filter(
+      (p) => (p.categoria || '').trim().toLowerCase() === nomeAba.toLowerCase()
+    ).length;
+  };
+
+  const produtosFiltrados = baseListagem
+    .filter((p) => {
+      if (apenasFavoritos && !favoritos.includes(p.id)) return false;
+      if (abaAtiva !== 'Todas') {
+        const cat = (p.categoria || '').trim().toLowerCase();
+        if (cat !== abaAtiva.toLowerCase()) return false;
+      }
+      if (tamanhoFiltro !== 'Todos') {
+        if ((p.tamanho || '').trim().toLowerCase() !== tamanhoFiltro.toLowerCase()) {
+          return false;
+        }
+      }
+      if (buscaNome.trim()) {
+        const termo = buscaNome.trim().toLowerCase();
+        const alvoBusca = `${p.nome || ''} ${p.tamanho || ''} ${p.estado || ''}`.toLowerCase();
+        if (!alvoBusca.includes(termo)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (ordenacao === 'menor-preco') return Number(a.preco) - Number(b.preco);
+      if (ordenacao === 'maior-preco') return Number(b.preco) - Number(a.preco);
+      return Number(b.id) - Number(a.id);
+    });
 
   const totalItens = carrinho.reduce((soma, item) => soma + item.qtd, 0);
-  const totalValor = carrinho.reduce(
+  const subtotalValor = carrinho.reduce(
     (soma, item) => soma + Number(item.preco) * item.qtd,
     0
   );
+  const valorDesconto = cupomAplicado
+    ? (subtotalValor * cupomAplicado.percentual) / 100
+    : 0;
+  const totalFinal = Math.max(0, subtotalValor - valorDesconto);
 
   const gerarLinkWhatsApp = () => {
     const linhasItens = carrinho
-      .map(
-        (item) =>
-          `• ${item.qtd}x ${item.nome} (${formatarMoeda(Number(item.preco) * item.qtd)})`
-      )
+      .map((item) => {
+        const detalhes = [item.tamanho, item.estado].filter(Boolean).join(' · ');
+        return `• ${item.qtd}x ${item.nome}${detalhes ? ` (${detalhes})` : ''} — ${formatarMoeda(Number(item.preco) * item.qtd)}`;
+      })
       .join('\n');
 
-    const mensagem = [
+    const detalhesEntrega =
+      tipoEntrega === 'Entrega' && enderecoEntrega.trim()
+        ? `${tipoEntrega} (${enderecoEntrega.trim()})`
+        : tipoEntrega;
+
+    const linhasResumo = [
       `Olá! Tenho interesse nestas peças do *${NOME_LOJA}*:`,
       '',
       linhasItens,
       '',
-      `Total: ${formatarMoeda(totalValor)}`
-    ].join('\n');
+      `*Subtotal:* ${formatarMoeda(subtotalValor)}`
+    ];
 
-    return `https://wa.me/${TELEFONE_VENDEDOR}?text=${encodeURIComponent(mensagem)}`;
+    if (cupomAplicado) {
+      linhasResumo.push(
+        `*Cupom (${cupomAplicado.codigo} -${cupomAplicado.percentual}%):* -${formatarMoeda(valorDesconto)}`
+      );
+    }
+
+    linhasResumo.push(
+      `*Total final:* ${formatarMoeda(totalFinal)}`,
+      `*Recebimento:* ${detalhesEntrega}`,
+      `*Pagamento:* ${formaPagamento}`
+    );
+
+    return `https://wa.me/${TELEFONE_VENDEDOR}?text=${encodeURIComponent(linhasResumo.join('\n'))}`;
   };
 
   const estiloInput = {
-    padding: '0.7rem 0.9rem',
+    padding: ehMobile ? '0.6rem 0.75rem' : '0.7rem 0.9rem',
     borderRadius: '10px',
     border: `1px solid ${TEMA.borda}`,
     backgroundColor: TEMA.cardInterno,
     color: TEMA.textoPrincipal,
-    outline: 'none'
+    outline: 'none',
+    boxSizing: 'border-box'
   };
 
   return (
     <div
       style={{
         minHeight: '100vh',
+        width: '100%',
+        boxSizing: 'border-box',
         backgroundColor: TEMA.fundoBase,
         backgroundImage: `linear-gradient(180deg, rgba(16, 11, 13, 0.82) 0%, rgba(18, 14, 16, 0.93) 45%, rgba(14, 10, 12, 0.97) 100%), url("${IMAGEM_FUNDO_SITE}")`,
         backgroundSize: 'cover',
         backgroundPosition: 'center',
         backgroundAttachment: 'fixed',
         color: TEMA.textoPrincipal,
-        padding: '2.25rem 1.25rem 3.5rem',
+        padding: ehMobile ? '0.85rem 0.65rem 2.25rem' : '1.5rem 2rem 3rem',
         fontFamily: "'Inter', system-ui, -apple-system, sans-serif"
       }}
     >
-      <div style={{ maxWidth: '1080px', margin: '0 auto' }}>
+      <audio ref={audioRef} src={URL_MUSICA_PADRAO} preload="auto" />
+
+      {fotoZoom && (
+        <div
+          onClick={() => setFotoZoom(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(8, 6, 7, 0.90)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: ehMobile ? '0.85rem' : '1.5rem',
+            zIndex: 1000,
+            cursor: 'zoom-out'
+          }}
+        >
+          <img
+            src={fotoZoom.fotos[fotoZoom.indice]}
+            alt={fotoZoom.nome}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              maxWidth: '94vw',
+              maxHeight: '78vh',
+              borderRadius: '16px',
+              border: `1px solid ${TEMA.bordaForte}`,
+              boxShadow: '0 20px 50px rgba(0, 0, 0, 0.7)',
+              cursor: 'default'
+            }}
+          />
+
+          {fotoZoom.fotos.length > 1 && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                display: 'flex',
+                gap: '0.75rem',
+                marginTop: '0.9rem',
+                alignItems: 'center'
+              }}
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setFotoZoom((atual) => ({
+                    ...atual,
+                    indice: (atual.indice - 1 + atual.fotos.length) % atual.fotos.length
+                  }))
+                }
+                style={{
+                  padding: '0.45rem 0.9rem',
+                  borderRadius: '8px',
+                  border: `1px solid ${TEMA.bordaForte}`,
+                  backgroundColor: TEMA.card,
+                  color: TEMA.textoPrincipal,
+                  cursor: 'pointer'
+                }}
+              >
+                Anterior
+              </button>
+              <span style={{ fontSize: '0.88rem', color: TEMA.destaqueDourado }}>
+                Foto {fotoZoom.indice + 1} de {fotoZoom.fotos.length}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setFotoZoom((atual) => ({
+                    ...atual,
+                    indice: (atual.indice + 1) % atual.fotos.length
+                  }))
+                }
+                style={{
+                  padding: '0.45rem 0.9rem',
+                  borderRadius: '8px',
+                  border: `1px solid ${TEMA.bordaForte}`,
+                  backgroundColor: TEMA.card,
+                  color: TEMA.textoPrincipal,
+                  cursor: 'pointer'
+                }}
+              >
+                Próxima
+              </button>
+            </div>
+          )}
+
+          <p style={{ marginTop: '0.75rem', color: TEMA.textoSecundario, fontSize: '0.9rem' }}>
+            {fotoZoom.nome} — clique fora da foto para fechar
+          </p>
+        </div>
+      )}
+
+      <div style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
         <header
           style={{
             backgroundColor: TEMA.card,
             backdropFilter: 'blur(10px)',
             border: `1px solid ${TEMA.borda}`,
             borderRadius: '18px',
-            padding: '1.5rem 1.75rem',
-            marginBottom: '1.5rem',
+            padding: ehMobile ? '1rem' : '1.5rem 1.75rem',
+            marginBottom: ehMobile ? '1rem' : '1.5rem',
             boxShadow: '0 14px 35px rgba(0, 0, 0, 0.45)',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
             flexWrap: 'wrap',
-            gap: '1.1rem'
+            gap: ehMobile ? '0.85rem' : '1.1rem'
           }}
         >
           <div>
@@ -540,7 +1060,7 @@ export default function App() {
             <h1
               style={{
                 margin: 0,
-                fontSize: '1.95rem',
+                fontSize: ehMobile ? '1.5rem' : '1.95rem',
                 fontFamily: "Georgia, 'Times New Roman', serif",
                 letterSpacing: '0.01em',
                 color: TEMA.textoPrincipal
@@ -548,30 +1068,64 @@ export default function App() {
             >
               {NOME_LOJA}
             </h1>
-            <p style={{ margin: '0.35rem 0 0', fontSize: '0.92rem', color: TEMA.textoSecundario }}>
+            <p style={{ margin: '0.35rem 0 0', fontSize: '0.9rem', color: TEMA.textoSecundario }}>
               {SUBTITULO_LOJA}
             </p>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={alternarMusica}
+              style={{
+                padding: ehMobile ? '0.5rem 0.75rem' : '0.6rem 0.95rem',
+                borderRadius: '12px',
+                border: `1px solid ${musicaTocando ? TEMA.destaqueDourado : TEMA.borda}`,
+                backgroundColor: musicaTocando ? TEMA.badgeFundo : TEMA.cardInterno,
+                color: musicaTocando ? TEMA.destaqueDourado : TEMA.textoSecundario,
+                fontWeight: 600,
+                fontSize: '0.85rem',
+                cursor: 'pointer'
+              }}
+            >
+              {musicaTocando ? 'Música: Ligada' : 'Ativar Música'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setApenasFavoritos((atual) => !atual)}
+              style={{
+                padding: ehMobile ? '0.5rem 0.75rem' : '0.6rem 0.95rem',
+                borderRadius: '12px',
+                border: `1px solid ${apenasFavoritos ? TEMA.destaqueDourado : TEMA.borda}`,
+                backgroundColor: apenasFavoritos ? TEMA.destaqueDourado : TEMA.cardInterno,
+                color: apenasFavoritos ? TEMA.destaqueTextoBotao : TEMA.textoPrincipal,
+                fontWeight: 600,
+                fontSize: '0.85rem',
+                cursor: 'pointer'
+              }}
+            >
+              Favoritos ({favoritos.length})
+            </button>
+
             <div
               style={{
                 backgroundColor: TEMA.cardInterno,
                 border: `1px solid ${TEMA.borda}`,
                 borderRadius: '12px',
-                padding: '0.6rem 1rem',
-                fontSize: '0.9rem'
+                padding: ehMobile ? '0.5rem 0.75rem' : '0.6rem 1rem',
+                fontSize: '0.88rem'
               }}
             >
               Sacola: <strong>{totalItens}</strong> ·{' '}
-              <strong style={{ color: TEMA.destaqueDourado }}>{formatarMoeda(totalValor)}</strong>
+              <strong style={{ color: TEMA.destaqueDourado }}>{formatarMoeda(totalFinal)}</strong>
             </div>
 
             {modoVendedor ? (
               <button
                 onClick={sairModoVendedor}
                 style={{
-                  padding: '0.6rem 1rem',
+                  padding: ehMobile ? '0.5rem 0.75rem' : '0.6rem 1rem',
                   borderRadius: '10px',
                   border: `1px solid ${TEMA.bordaForte}`,
                   backgroundColor: TEMA.cardInterno,
@@ -589,7 +1143,7 @@ export default function App() {
                   setErroLogin('');
                 }}
                 style={{
-                  padding: '0.6rem 1rem',
+                  padding: ehMobile ? '0.5rem 0.75rem' : '0.6rem 1rem',
                   borderRadius: '10px',
                   border: `1px solid ${TEMA.bordaForte}`,
                   backgroundColor: TEMA.cardInterno,
@@ -598,30 +1152,30 @@ export default function App() {
                   cursor: 'pointer'
                 }}
               >
-                Área da Rô
+                Painel do Vendedor
               </button>
             )}
           </div>
         </header>
 
-        {/* Abas de categorias de produtos */}
         <nav
           aria-label="Categorias de produtos"
           role="tablist"
           style={{
             display: 'flex',
-            gap: '0.5rem',
+            gap: '0.45rem',
             flexWrap: 'wrap',
-            marginBottom: '1.5rem',
-            padding: '0.55rem',
+            marginBottom: '0.85rem',
+            padding: ehMobile ? '0.45rem' : '0.55rem',
             borderRadius: '16px',
             backgroundColor: TEMA.card,
             backdropFilter: 'blur(10px)',
             border: `1px solid ${TEMA.borda}`
           }}
         >
-          {abasVitrine.map((aba) => {
+          {['Todas', ...categorias].map((aba) => {
             const ativa = abaAtiva === aba;
+            const qtdAba = contarPorCategoria(aba);
             return (
               <button
                 key={aba}
@@ -630,22 +1184,123 @@ export default function App() {
                 aria-selected={ativa}
                 onClick={() => setAbaAtiva(aba)}
                 style={{
-                  padding: '0.52rem 1rem',
+                  padding: ehMobile ? '0.42rem 0.7rem' : '0.5rem 0.95rem',
                   borderRadius: '11px',
                   border: `1px solid ${ativa ? TEMA.destaqueDourado : 'transparent'}`,
                   backgroundColor: ativa ? TEMA.destaqueDourado : TEMA.cardInterno,
                   color: ativa ? TEMA.destaqueTextoBotao : TEMA.textoSecundario,
                   fontWeight: ativa ? 700 : 600,
-                  fontSize: '0.85rem',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
+                  fontSize: '0.82rem',
+                  cursor: 'pointer'
                 }}
               >
-                {aba}
+                {aba} ({qtdAba})
               </button>
             );
           })}
         </nav>
+
+        {tamanhosDisponiveis.length > 1 && (
+          <div
+            style={{
+              display: 'flex',
+              gap: '0.4rem',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              marginBottom: '0.9rem'
+            }}
+          >
+            <span style={{ fontSize: '0.82rem', color: TEMA.textoSecundario, marginRight: '0.2rem' }}>
+              Tamanho:
+            </span>
+            {tamanhosDisponiveis.map((tam) => {
+              const ativo = tamanhoFiltro === tam;
+              return (
+                <button
+                  key={tam}
+                  type="button"
+                  onClick={() => setTamanhoFiltro(tam)}
+                  style={{
+                    padding: '0.3rem 0.65rem',
+                    borderRadius: '999px',
+                    border: `1px solid ${ativo ? TEMA.destaqueDourado : TEMA.borda}`,
+                    backgroundColor: ativo ? TEMA.destaqueDourado : TEMA.card,
+                    color: ativo ? TEMA.destaqueTextoBotao : TEMA.textoSecundario,
+                    fontWeight: 600,
+                    fontSize: '0.76rem',
+                    cursor: 'pointer'
+                  }}
+                >
+                  {tam}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '0.65rem',
+            marginBottom: ehMobile ? '1.1rem' : '1.5rem'
+          }}
+        >
+          <input
+            type="search"
+            value={buscaNome}
+            onChange={(e) => setBuscaNome(e.target.value)}
+            placeholder="Buscar peça por nome, tamanho ou estado..."
+            style={{ ...estiloInput, flex: 2, minWidth: ehMobile ? '100%' : '220px' }}
+          />
+
+          <select
+            value={ordenacao}
+            onChange={(e) => setOrdenacao(e.target.value)}
+            aria-label="Ordenar peças"
+            style={{ ...estiloInput, flex: 1, minWidth: ehMobile ? '100%' : '180px', cursor: 'pointer' }}
+          >
+            <option value="recentes">Ordenar: Mais recentes</option>
+            <option value="menor-preco">Ordenar: Menor preço</option>
+            <option value="maior-preco">Ordenar: Maior preço</option>
+          </select>
+
+          {modoVendedor && (
+            <button
+              type="button"
+              onClick={() => setMostrarVendidos((atual) => !atual)}
+              style={{
+                padding: '0.65rem 1rem',
+                borderRadius: '10px',
+                border: `1px solid ${TEMA.bordaForte}`,
+                backgroundColor: mostrarVendidos ? TEMA.destaqueDourado : TEMA.card,
+                color: mostrarVendidos ? TEMA.destaqueTextoBotao : TEMA.destaqueDourado,
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+            >
+              {mostrarVendidos
+                ? `Ver disponíveis (${pecasAtivas.length})`
+                : `Ver vendidas (${pecasVendidas.length})`}
+            </button>
+          )}
+        </div>
+
+        {avisoCopia && (
+          <div
+            style={{
+              backgroundColor: 'rgba(22, 163, 74, 0.25)',
+              border: '1px solid #22c55e',
+              color: '#bbf7d0',
+              padding: '0.75rem 1rem',
+              borderRadius: '12px',
+              marginBottom: '1.25rem',
+              fontSize: '0.88rem'
+            }}
+          >
+            {avisoCopia}
+          </div>
+        )}
 
         {erroApi && (
           <div
@@ -671,7 +1326,7 @@ export default function App() {
               backdropFilter: 'blur(10px)',
               border: `1px solid ${TEMA.bordaForte}`,
               borderRadius: '16px',
-              padding: '1.5rem',
+              padding: ehMobile ? '1rem' : '1.5rem',
               marginBottom: '2rem',
               maxWidth: '400px',
               display: 'flex',
@@ -727,16 +1382,74 @@ export default function App() {
               backdropFilter: 'blur(10px)',
               border: `1px solid ${TEMA.bordaForte}`,
               borderRadius: '16px',
-              padding: '1.5rem',
+              padding: ehMobile ? '1rem' : '1.5rem',
               marginBottom: '2rem',
               boxShadow: '0 12px 30px rgba(0, 0, 0, 0.35)'
             }}
           >
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                gap: '0.75rem',
+                marginBottom: '1.5rem',
+                paddingBottom: '1.25rem',
+                borderBottom: `1px solid ${TEMA.borda}`
+              }}
+            >
+              <div
+                style={{
+                  backgroundColor: TEMA.cardInterno,
+                  border: `1px solid ${TEMA.borda}`,
+                  borderRadius: '12px',
+                  padding: '0.85rem 1rem'
+                }}
+              >
+                <div style={{ fontSize: '0.78rem', color: TEMA.textoSecundario }}>
+                  Peças disponíveis
+                </div>
+                <strong style={{ fontSize: '1.25rem', color: TEMA.textoPrincipal }}>
+                  {pecasAtivas.length}
+                </strong>
+              </div>
+
+              <div
+                style={{
+                  backgroundColor: TEMA.cardInterno,
+                  border: `1px solid ${TEMA.borda}`,
+                  borderRadius: '12px',
+                  padding: '0.85rem 1rem'
+                }}
+              >
+                <div style={{ fontSize: '0.78rem', color: TEMA.textoSecundario }}>
+                  Valor em vitrine
+                </div>
+                <strong style={{ fontSize: '1.25rem', color: TEMA.destaqueDourado }}>
+                  {formatarMoeda(valorTotalEstoque)}
+                </strong>
+              </div>
+
+              <div
+                style={{
+                  backgroundColor: TEMA.cardInterno,
+                  border: `1px solid ${TEMA.borda}`,
+                  borderRadius: '12px',
+                  padding: '0.85rem 1rem'
+                }}
+              >
+                <div style={{ fontSize: '0.78rem', color: TEMA.textoSecundario }}>
+                  Peças vendidas ({pecasVendidas.length})
+                </div>
+                <strong style={{ fontSize: '1.25rem', color: '#4ade80' }}>
+                  {formatarMoeda(valorTotalVendido)}
+                </strong>
+              </div>
+            </div>
+
             <h2 style={{ margin: '0 0 0.9rem', fontSize: '1.15rem', color: TEMA.destaqueDourado }}>
               Gerenciar Categorias
             </h2>
 
-            {/* Adicionar e excluir categorias */}
             <div
               style={{
                 display: 'flex',
@@ -834,7 +1547,7 @@ export default function App() {
                   value={categoriaProduto}
                   onChange={(e) => setCategoriaProduto(e.target.value)}
                   aria-label="Categoria da peça"
-                  style={{ ...estiloInput, flex: 1, minWidth: '175px', cursor: 'pointer' }}
+                  style={{ ...estiloInput, flex: 1, minWidth: '150px', cursor: 'pointer' }}
                 >
                   {categorias.map((cat) => (
                     <option key={cat} value={cat}>
@@ -850,8 +1563,31 @@ export default function App() {
                   value={precoProduto}
                   onChange={(e) => setPrecoProduto(e.target.value)}
                   placeholder="Preço (ex: 59.90)"
-                  style={{ ...estiloInput, width: '150px' }}
+                  style={{ ...estiloInput, width: '140px' }}
                 />
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
+                <input
+                  type="text"
+                  value={tamanhoProduto}
+                  onChange={(e) => setTamanhoProduto(e.target.value)}
+                  placeholder="Tamanho (ex: M, 38, Único)"
+                  style={{ ...estiloInput, flex: 1, minWidth: '150px' }}
+                />
+
+                <select
+                  value={estadoProduto}
+                  onChange={(e) => setEstadoProduto(e.target.value)}
+                  aria-label="Estado da peça"
+                  style={{ ...estiloInput, flex: 1, minWidth: '170px', cursor: 'pointer' }}
+                >
+                  {ESTADOS_PECA.map((est) => (
+                    <option key={est} value={est}>
+                      {est}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center' }}>
@@ -859,7 +1595,7 @@ export default function App() {
                   type="url"
                   value={imagemUrlProduto}
                   onChange={(e) => setImagemUrlProduto(e.target.value)}
-                  placeholder="Opção 1: URL da foto (https://...)"
+                  placeholder="URL da foto principal (https://...)"
                   style={{ ...estiloInput, flex: 2, minWidth: '210px' }}
                 />
 
@@ -867,16 +1603,26 @@ export default function App() {
                   ref={inputArquivoRef}
                   type="file"
                   accept="image/*"
-                  onChange={(e) => setArquivoImagem(e.target.files?.[0] || null)}
+                  multiple
+                  onChange={(e) => setArquivosImagens(Array.from(e.target.files || []))}
+                  title="Você pode selecionar uma ou várias fotos de uma vez"
                   style={{
                     ...estiloInput,
                     flex: 1,
-                    minWidth: '190px',
+                    minWidth: '210px',
                     padding: '0.52rem 0.75rem',
                     color: TEMA.textoSecundario
                   }}
                 />
               </div>
+
+              <input
+                type="text"
+                value={imagensExtrasTexto}
+                onChange={(e) => setImagensExtrasTexto(e.target.value)}
+                placeholder="URLs extras opcionais (separe por vírgula para criar galeria de fotos)"
+                style={estiloInput}
+              />
 
               <div
                 style={{
@@ -941,7 +1687,7 @@ export default function App() {
                     }}
                   >
                     {salvando
-                      ? 'Salvando...'
+                      ? 'Otimizando e salvando...'
                       : editandoId !== null
                         ? 'Salvar alterações'
                         : 'Adicionar peça'}
@@ -954,7 +1700,7 @@ export default function App() {
 
         {carregando ? (
           <p style={{ color: TEMA.textoSecundario, marginBottom: '2.5rem' }}>
-            Carregando peças do brechó...
+            Carregando peças do {NOME_LOJA}...
           </p>
         ) : produtosFiltrados.length === 0 ? (
           <div
@@ -963,152 +1709,354 @@ export default function App() {
               backdropFilter: 'blur(8px)',
               border: `1px solid ${TEMA.borda}`,
               borderRadius: '16px',
-              padding: '1.5rem',
+              padding: ehMobile ? '1rem' : '1.5rem',
               marginBottom: '2.5rem',
               color: TEMA.textoSecundario
             }}
           >
-            Nenhuma peça disponível na aba <strong>{abaAtiva}</strong> no momento.
+            Nenhuma peça encontrada com os filtros atuais.
           </div>
         ) : (
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(235px, 1fr))',
-              gap: '1.35rem',
-              marginBottom: '2.5rem'
+              gridTemplateColumns: ehMobile
+                ? 'repeat(auto-fill, minmax(155px, 1fr))'
+                : 'repeat(auto-fill, minmax(260px, 1fr))',
+              gap: ehMobile ? '0.75rem' : '1.35rem',
+              marginBottom: ehMobile ? '1.75rem' : '2.5rem'
             }}
           >
-            {produtosFiltrados.map((produto) => (
-              <article
-                key={produto.id}
-                style={{
-                  backgroundColor: TEMA.card,
-                  backdropFilter: 'blur(8px)',
-                  border: `1px solid ${TEMA.borda}`,
-                  borderRadius: '16px',
-                  padding: '1.15rem',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  gap: '1.1rem',
-                  boxShadow: '0 10px 25px rgba(0, 0, 0, 0.35)'
-                }}
-              >
-                <div>
-                  {produto.imagem_url && (
-                    <img
-                      src={produto.imagem_url}
-                      alt={produto.nome}
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
+            {produtosFiltrados.map((produto) => {
+              const fotos = obterFotosProduto(produto);
+              const idxAtual = (indiceFotoCard[produto.id] || 0) % Math.max(1, fotos.length);
+              const fotoExibida = fotos[idxAtual];
+              const ehFavorito = favoritos.includes(produto.id);
+
+              return (
+                <article
+                  key={produto.id}
+                  style={{
+                    backgroundColor: TEMA.card,
+                    backdropFilter: 'blur(8px)',
+                    border: `1px solid ${TEMA.borda}`,
+                    borderRadius: '16px',
+                    padding: ehMobile ? '0.8rem' : '1.15rem',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: ehMobile ? '0.75rem' : '1.1rem',
+                    boxShadow: '0 10px 25px rgba(0, 0, 0, 0.35)',
+                    opacity: produto.disponivel === false ? 0.78 : 1
+                  }}
+                >
+                  <div>
+                    {fotoExibida && (
+                      <div style={{ position: 'relative', marginBottom: ehMobile ? '0.6rem' : '0.85rem' }}>
+                        <img
+                          src={fotoExibida}
+                          alt={produto.nome}
+                          onClick={() =>
+                            setFotoZoom({
+                              fotos,
+                              indice: idxAtual,
+                              nome: produto.nome
+                            })
+                          }
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                          title="Clique para ampliar"
+                          style={{
+                            width: '100%',
+                            height: ehMobile ? '155px' : '215px',
+                            objectFit: 'cover',
+                            borderRadius: '12px',
+                            border: `1px solid ${TEMA.borda}`,
+                            backgroundColor: TEMA.cardInterno,
+                            cursor: 'zoom-in',
+                            display: 'block'
+                          }}
+                        />
+
+                        {fotos.length > 1 && (
+                          <div
+                            style={{
+                              position: 'absolute',
+                              bottom: '8px',
+                              left: '8px',
+                              right: '8px',
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center'
+                            }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setIndiceFotoCard((prev) => ({
+                                  ...prev,
+                                  [produto.id]: (idxAtual - 1 + fotos.length) % fotos.length
+                                }))
+                              }
+                              style={{
+                                width: '28px',
+                                height: '28px',
+                                borderRadius: '999px',
+                                border: 'none',
+                                backgroundColor: 'rgba(18, 14, 16, 0.82)',
+                                color: '#fff',
+                                cursor: 'pointer',
+                                fontWeight: 700
+                              }}
+                            >
+                              ‹
+                            </button>
+                            <span
+                              style={{
+                                fontSize: '0.72rem',
+                                padding: '0.18rem 0.55rem',
+                                borderRadius: '999px',
+                                backgroundColor: 'rgba(18, 14, 16, 0.82)',
+                                color: TEMA.destaqueDourado,
+                                fontWeight: 700
+                              }}
+                            >
+                              {idxAtual + 1}/{fotos.length}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setIndiceFotoCard((prev) => ({
+                                  ...prev,
+                                  [produto.id]: (idxAtual + 1) % fotos.length
+                                }))
+                              }
+                              style={{
+                                width: '28px',
+                                height: '28px',
+                                borderRadius: '999px',
+                                border: 'none',
+                                backgroundColor: 'rgba(18, 14, 16, 0.82)',
+                                color: '#fff',
+                                cursor: 'pointer',
+                                fontWeight: 700
+                              }}
+                            >
+                              ›
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div
                       style={{
-                        width: '100%',
-                        height: '190px',
-                        objectFit: 'cover',
-                        borderRadius: '12px',
-                        border: `1px solid ${TEMA.borda}`,
-                        marginBottom: '0.85rem',
-                        backgroundColor: TEMA.cardInterno
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.35rem'
                       }}
-                    />
-                  )}
+                    >
+                      <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        <span
+                          style={{
+                            fontSize: '0.66rem',
+                            fontWeight: 700,
+                            letterSpacing: '0.04em',
+                            textTransform: 'uppercase',
+                            padding: '0.2rem 0.5rem',
+                            borderRadius: '999px',
+                            backgroundColor: TEMA.badgeFundo,
+                            color: TEMA.destaqueDourado
+                          }}
+                        >
+                          {produto.categoria}
+                        </span>
 
-                  <span
-                    style={{
-                      display: 'inline-block',
-                      fontSize: '0.72rem',
-                      fontWeight: 700,
-                      letterSpacing: '0.04em',
-                      textTransform: 'uppercase',
-                      padding: '0.25rem 0.65rem',
-                      borderRadius: '999px',
-                      backgroundColor: TEMA.badgeFundo,
-                      color: TEMA.destaqueDourado
-                    }}
-                  >
-                    {produto.categoria}
-                  </span>
+                        {produto.tamanho && (
+                          <span
+                            style={{
+                              fontSize: '0.66rem',
+                              fontWeight: 700,
+                              padding: '0.2rem 0.5rem',
+                              borderRadius: '999px',
+                              backgroundColor: TEMA.cardInterno,
+                              border: `1px solid ${TEMA.borda}`,
+                              color: TEMA.textoPrincipal
+                            }}
+                          >
+                            Tam: {produto.tamanho}
+                          </span>
+                        )}
+                      </div>
 
-                  <h2
-                    style={{
-                      margin: '0.7rem 0 0.4rem',
-                      fontSize: '1.08rem',
-                      color: TEMA.textoPrincipal
-                    }}
-                  >
-                    {produto.nome}
-                  </h2>
-
-                  <div
-                    style={{
-                      fontSize: '1.2rem',
-                      fontWeight: 700,
-                      color: TEMA.destaqueDourado
-                    }}
-                  >
-                    {formatarMoeda(produto.preco)}
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-                  <button
-                    onClick={() => adicionarAoCarrinho(produto)}
-                    style={{
-                      padding: '0.7rem 1rem',
-                      borderRadius: '10px',
-                      border: 'none',
-                      backgroundColor: TEMA.destaqueDourado,
-                      color: TEMA.destaqueTextoBotao,
-                      fontWeight: 700,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    Adicionar à sacola
-                  </button>
-
-                  {modoVendedor && (
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
                       <button
                         type="button"
-                        onClick={() => iniciarEdicao(produto)}
+                        onClick={() => alternarFavorito(produto.id)}
+                        title={ehFavorito ? 'Remover dos favoritos' : 'Salvar nos favoritos'}
                         style={{
-                          flex: 1,
-                          padding: '0.55rem 0.75rem',
+                          border: 'none',
+                          background: 'transparent',
+                          color: ehFavorito ? '#f87171' : TEMA.textoSecundario,
+                          fontSize: '1.1rem',
+                          cursor: 'pointer',
+                          padding: '0 0.15rem'
+                        }}
+                      >
+                        {ehFavorito ? '♥' : '♡'}
+                      </button>
+                    </div>
+
+                    <h2
+                      style={{
+                        margin: '0.55rem 0 0.2rem',
+                        fontSize: ehMobile ? '0.96rem' : '1.08rem',
+                        color: TEMA.textoPrincipal
+                      }}
+                    >
+                      {produto.nome}
+                    </h2>
+
+                    {produto.estado && (
+                      <p
+                        style={{
+                          margin: '0 0 0.4rem',
+                          fontSize: '0.76rem',
+                          color: TEMA.textoSecundario
+                        }}
+                      >
+                        Estado: {produto.estado}
+                      </p>
+                    )}
+
+                    <div
+                      style={{
+                        fontSize: ehMobile ? '1.05rem' : '1.2rem',
+                        fontWeight: 700,
+                        color: TEMA.destaqueDourado
+                      }}
+                    >
+                      {formatarMoeda(produto.preco)}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                    {produto.disponivel !== false ? (
+                      <button
+                        onClick={() => adicionarAoCarrinho(produto)}
+                        style={{
+                          padding: ehMobile ? '0.55rem 0.65rem' : '0.7rem 1rem',
                           borderRadius: '10px',
-                          border: `1px solid ${TEMA.bordaForte}`,
-                          backgroundColor: TEMA.cardInterno,
-                          color: TEMA.destaqueDourado,
-                          fontWeight: 600,
+                          border: 'none',
+                          backgroundColor: TEMA.destaqueDourado,
+                          color: TEMA.destaqueTextoBotao,
+                          fontWeight: 700,
+                          fontSize: ehMobile ? '0.8rem' : '0.9rem',
                           cursor: 'pointer'
                         }}
                       >
-                        Editar peça
+                        Adicionar à sacola
                       </button>
-
-                      <button
-                        type="button"
-                        onClick={() => excluirProduto(produto)}
-                        disabled={excluindoId === produto.id}
+                    ) : (
+                      <div
                         style={{
-                          flex: 1,
-                          padding: '0.55rem 0.75rem',
+                          textAlign: 'center',
+                          padding: '0.55rem',
                           borderRadius: '10px',
-                          border: `1px solid ${TEMA.perigoBorda}`,
                           backgroundColor: TEMA.perigoFundo,
                           color: TEMA.perigoTexto,
-                          fontWeight: 600,
-                          cursor: excluindoId === produto.id ? 'wait' : 'pointer'
+                          fontWeight: 700,
+                          fontSize: '0.82rem'
                         }}
                       >
-                        {excluindoId === produto.id ? 'Excluindo...' : 'Excluir peça'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </article>
-            ))}
+                        Peça Vendida
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => compartilharPeca(produto)}
+                      style={{
+                        padding: '0.45rem 0.65rem',
+                        borderRadius: '10px',
+                        border: `1px solid ${TEMA.borda}`,
+                        backgroundColor: TEMA.cardInterno,
+                        color: TEMA.textoSecundario,
+                        fontWeight: 600,
+                        fontSize: '0.78rem',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Compartilhar peça
+                    </button>
+
+                    {modoVendedor && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => alternarDisponibilidadePeca(produto)}
+                          disabled={processandoId === produto.id}
+                          style={{
+                            padding: '0.5rem 0.65rem',
+                            borderRadius: '10px',
+                            border: `1px solid ${TEMA.borda}`,
+                            backgroundColor: TEMA.cardInterno,
+                            color: TEMA.textoPrincipal,
+                            fontWeight: 600,
+                            fontSize: '0.8rem',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {produto.disponivel !== false
+                            ? 'Marcar como vendida'
+                            : 'Reativar na vitrine'}
+                        </button>
+
+                        <div style={{ display: 'flex', gap: '0.45rem' }}>
+                          <button
+                            type="button"
+                            onClick={() => iniciarEdicao(produto)}
+                            style={{
+                              flex: 1,
+                              padding: '0.5rem 0.65rem',
+                              borderRadius: '10px',
+                              border: `1px solid ${TEMA.bordaForte}`,
+                              backgroundColor: TEMA.cardInterno,
+                              color: TEMA.destaqueDourado,
+                              fontWeight: 600,
+                              fontSize: '0.8rem',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            Editar
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => excluirProduto(produto)}
+                            disabled={processandoId === produto.id}
+                            style={{
+                              flex: 1,
+                              padding: '0.5rem 0.65rem',
+                              borderRadius: '10px',
+                              border: `1px solid ${TEMA.perigoBorda}`,
+                              backgroundColor: TEMA.perigoFundo,
+                              color: TEMA.perigoTexto,
+                              fontWeight: 600,
+                              fontSize: '0.8rem',
+                              cursor: processandoId === produto.id ? 'wait' : 'pointer'
+                            }}
+                          >
+                            {processandoId === produto.id ? '...' : 'Excluir'}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
 
@@ -1118,7 +2066,8 @@ export default function App() {
             backdropFilter: 'blur(10px)',
             border: `1px solid ${TEMA.borda}`,
             borderRadius: '18px',
-            padding: '1.5rem 1.75rem',
+            padding: ehMobile ? '1rem' : '1.5rem 1.75rem',
+            marginBottom: ehMobile ? '1.25rem' : '2rem',
             boxShadow: '0 12px 30px rgba(0, 0, 0, 0.35)'
           }}
         >
@@ -1146,7 +2095,14 @@ export default function App() {
                   }}
                 >
                   <div>
-                    <div style={{ fontWeight: 600, color: TEMA.textoPrincipal }}>{item.nome}</div>
+                    <div style={{ fontWeight: 600, color: TEMA.textoPrincipal }}>
+                      {item.nome}{' '}
+                      {item.tamanho && (
+                        <span style={{ color: TEMA.destaqueDourado, fontSize: '0.85rem' }}>
+                          (Tam: {item.tamanho})
+                        </span>
+                      )}
+                    </div>
                     <div style={{ fontSize: '0.85rem', color: TEMA.textoSecundario }}>
                       {formatarMoeda(item.preco)} cada · Subtotal:{' '}
                       {formatarMoeda(Number(item.preco) * item.qtd)}
@@ -1191,18 +2147,127 @@ export default function App() {
                 </div>
               ))}
 
+              <form
+                onSubmit={aplicarCupom}
+                style={{
+                  display: 'flex',
+                  gap: '0.6rem',
+                  flexWrap: 'wrap',
+                  marginTop: '1.1rem',
+                  alignItems: 'center'
+                }}
+              >
+                <input
+                  type="text"
+                  value={cupomInput}
+                  onChange={(e) => setCupomInput(e.target.value)}
+                  placeholder="Cupom de desconto (ex: REVESTE10)"
+                  style={{ ...estiloInput, flex: 1, minWidth: '180px' }}
+                />
+                <button
+                  type="submit"
+                  style={{
+                    padding: '0.68rem 1rem',
+                    borderRadius: '10px',
+                    border: `1px solid ${TEMA.bordaForte}`,
+                    backgroundColor: TEMA.cardInterno,
+                    color: TEMA.destaqueDourado,
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Aplicar cupom
+                </button>
+                {cupomAplicado && (
+                  <button
+                    type="button"
+                    onClick={() => setCupomAplicado(null)}
+                    style={{
+                      padding: '0.68rem 0.85rem',
+                      borderRadius: '10px',
+                      border: `1px solid ${TEMA.perigoBorda}`,
+                      backgroundColor: TEMA.perigoFundo,
+                      color: TEMA.perigoTexto,
+                      fontSize: '0.82rem',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Remover {cupomAplicado.codigo}
+                  </button>
+                )}
+              </form>
+
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '0.75rem',
+                  marginTop: '1.1rem',
+                  paddingTop: '1rem',
+                  borderTop: `1px solid ${TEMA.borda}`
+                }}
+              >
+                <select
+                  value={tipoEntrega}
+                  onChange={(e) => setTipoEntrega(e.target.value)}
+                  aria-label="Tipo de recebimento"
+                  style={{ ...estiloInput, flex: 1, minWidth: '170px', cursor: 'pointer' }}
+                >
+                  <option value="Retirar no local">Retirar no local</option>
+                  <option value="Entrega">Solicitar entrega</option>
+                </select>
+
+                <select
+                  value={formaPagamento}
+                  onChange={(e) => setFormaPagamento(e.target.value)}
+                  aria-label="Forma de pagamento"
+                  style={{ ...estiloInput, flex: 1, minWidth: '160px', cursor: 'pointer' }}
+                >
+                  <option value="Pix">Pagamento via Pix</option>
+                  <option value="Cartão">Pagamento no Cartão</option>
+                  <option value="Dinheiro">Pagamento em Dinheiro</option>
+                </select>
+
+                {tipoEntrega === 'Entrega' && (
+                  <input
+                    type="text"
+                    value={enderecoEntrega}
+                    onChange={(e) => setEnderecoEntrega(e.target.value)}
+                    placeholder="Informe seu bairro ou endereço para entrega"
+                    style={{ ...estiloInput, flex: 2, minWidth: '220px' }}
+                  />
+                )}
+              </div>
+
+              {cupomAplicado && (
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    marginTop: '1rem',
+                    fontSize: '0.95rem',
+                    color: '#4ade80'
+                  }}
+                >
+                  <span>
+                    Desconto ({cupomAplicado.codigo} · -{cupomAplicado.percentual}%)
+                  </span>
+                  <span>-{formatarMoeda(valorDesconto)}</span>
+                </div>
+              )}
+
               <div
                 style={{
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
-                  marginTop: '1.25rem',
+                  marginTop: '1rem',
                   fontSize: '1.22rem',
                   color: TEMA.textoPrincipal
                 }}
               >
                 <span>Total do pedido</span>
-                <strong style={{ color: TEMA.destaqueDourado }}>{formatarMoeda(totalValor)}</strong>
+                <strong style={{ color: TEMA.destaqueDourado }}>{formatarMoeda(totalFinal)}</strong>
               </div>
 
               <a
@@ -1227,6 +2292,55 @@ export default function App() {
             </>
           )}
         </section>
+
+        <footer
+          style={{
+            backgroundColor: TEMA.card,
+            backdropFilter: 'blur(10px)',
+            border: `1px solid ${TEMA.borda}`,
+            borderRadius: '18px',
+            padding: ehMobile ? '1rem' : '1.5rem 1.75rem',
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            gap: '1.25rem',
+            fontSize: '0.88rem',
+            color: TEMA.textoSecundario
+          }}
+        >
+          <div>
+            <strong style={{ color: TEMA.destaqueDourado, display: 'block', marginBottom: '0.35rem' }}>
+              {NOME_LOJA}
+            </strong>
+            <div>{LOCAL_RETIRADA}</div>
+            <div>Atendimento: {HORARIO_ATENDIMENTO}</div>
+          </div>
+
+          <div>
+            <strong style={{ color: TEMA.textoPrincipal, display: 'block', marginBottom: '0.35rem' }}>
+              Como funciona o garimpo
+            </strong>
+            <div>• Peças únicas — reserva garantida após confirmação no WhatsApp.</div>
+            
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+            <strong style={{ color: TEMA.textoPrincipal }}>Atendimento</strong>
+            <span>Instagram: {INSTAGRAM_LOJA}</span>
+            <a
+              href={`https://wa.me/${TELEFONE_VENDEDOR}?text=${encodeURIComponent(`Olá! Vim pelo site ${NOME_LOJA} e gostaria de tirar uma dúvida.`)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                color: TEMA.destaqueDourado,
+                fontWeight: 700,
+                textDecoration: 'none'
+              }}
+            >
+              Chamar direto no WhatsApp →
+            </a>
+          </div>
+        </footer>
       </div>
     </div>
   );
